@@ -1,0 +1,513 @@
+// SSBCore.h — SSB crystal-filter frequency shifter, DSP core.
+// Header-only, no framework dependencies (the JUCE plugin and the offline
+// tests both include this file).
+//
+// Signal chain per channel:
+//   x + fb*y[n-1] -> Hilbert (Niemitalo all-pass pair) -> analytic z
+//   -> complex crystal-ladder filter (N "crystals": BVD series resonance pole
+//      + C0 parallel-resonance notch) -> w
+//   -> complex mixer  Re( w * e^{j phi} )   (USB)   or   Re( conj(w) * e^{j phi} ) (LSB)
+//      with optional diode-ring saturation -> y
+//   -> [NUKE: 1176 "all buttons in" style FET compressor, stereo-linked]
+//   -> dry/wet mix -> output
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <vector>
+
+namespace ssb
+{
+using cd = std::complex<double>;
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
+constexpr int kMaxPoles = 8;
+
+//==============================================================================
+// 90-degree phase splitter: two chains of 4 second-order all-passes
+// (Olli Niemitalo's coefficients; the table lists a, each stage uses a^2). Usable from ~20 Hz to fs/2 - 20 Hz at
+// 44.1 kHz with < 0.7 deg phase error. No latency, just phase rotation.
+class HilbertPair
+{
+public:
+    void reset()
+    {
+        for (auto& s : a) s = {};
+        for (auto& s : b) s = {};
+        delayedA = 0.0;
+    }
+
+    // Returns the analytic signal: real ~ x (phase-shifted), imag = +90 deg.
+    cd process(double x)
+    {
+        double ya = x, yb = x;
+        for (int i = 0; i < 4; ++i) ya = a[i].tick(ya, kA[i] * kA[i]);
+        for (int i = 0; i < 4; ++i) yb = b[i].tick(yb, kB[i] * kB[i]);
+        const double re = delayedA; // one-sample delay on the A chain
+        delayedA = ya;
+        return { re, -yb };         // B lags A by 90 deg -> -B is the +90 quadrature
+    }
+
+private:
+    struct AP
+    {
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        double tick(double x, double c)
+        {
+            const double y = c * (x + y2) - x2;
+            x2 = x1; x1 = x;
+            y2 = y1; y1 = y;
+            return y;
+        }
+    };
+    static constexpr double kA[4] = { 0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737 };
+    static constexpr double kB[4] = { 0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278 };
+    std::array<AP, 4> a {}, b {};
+    double delayedA = 0.0;
+};
+
+//==============================================================================
+// Crystal ladder filter design, entirely in the complex domain.
+//
+// Each crystal k contributes one complex section:
+//   H_k(z) = g_k * (1 + q z^-1)/(1 - p_k z^-1)           motional L1-C1-R1 (series resonance)
+//               * (1 - n_k z^-1)/(1 - r n_k z^-1)        C0 (parallel resonance, notch above)
+//
+// The p_k come from a Butterworth / Chebyshev-I low-pass prototype with cutoff
+// = bandwidth/2 (bilinear, pre-warped; its zero at z=-1 rotates to q=e^{j w0},
+// i.e. a zero at the mirror point fc - fs/2), then rotated by e^{j w0} to the
+// passband centre. Rotating (instead of the usual LP->BP transform) keeps the
+// filter one-sided: it passes +f and rejects -f, like a real SSB filter. The
+// notches only exist on the upper side, which produces the steep, lopsided
+// upper skirt of a lower-sideband ladder filter.
+struct FilterSpec
+{
+    double bandwidthHz = 2400.0; // 250 (CW) .. 20000 (hi-fi)
+    double ifShiftHz = 0.0;      // moves the passband centre
+    int poles = 6;               // 4..8 crystals
+    double rippleDb = 0.5;       // 0 = Butterworth
+};
+
+struct FilterDesign
+{
+    int n = 0;
+    double loHz = 0, hiHz = 0, centreHz = 0;
+    std::array<cd, kMaxPoles> p {};     // resonator poles
+    std::array<cd, kMaxPoles> nz {};    // notch zeros (on the unit circle)
+    std::array<cd, kMaxPoles> np {};    // notch poles (r * nz)
+    std::array<bool, kMaxPoles> hasNotch {};
+    std::array<double, kMaxPoles> g {}; // per-section gain normalisation
+    cd q { 1.0, 0.0 };                  // rotated bilinear zero term
+
+    // Complex frequency response at f Hz (f may be negative).
+    cd response(double fHz, double fs) const
+    {
+        const cd zi = std::polar(1.0, -kTwoPi * fHz / fs); // z^-1
+        cd h { 1.0, 0.0 };
+        for (int k = 0; k < n; ++k)
+        {
+            cd s = g[k] * (1.0 + q * zi) / (1.0 - p[k] * zi);
+            if (hasNotch[k]) s *= (1.0 - nz[k] * zi) / (1.0 - np[k] * zi);
+            h *= s;
+        }
+        return h;
+    }
+};
+
+// Where the passband sits for a given bandwidth (SSB rig-style):
+//  - voice widths: 300 Hz low edge
+//  - wide (hi-fi): low edge slides down towards ~30 Hz
+//  - CW widths: centred on a 700 Hz "CW pitch"
+inline void passbandFor(double bw, double ifShift, double fs, double& lo, double& hi, double& centre)
+{
+    double loAuto = bw <= 3000.0 ? 300.0 : 300.0 * std::pow(3000.0 / bw, 1.2);
+    centre = std::max(700.0, loAuto + 0.5 * bw) + ifShift;
+    const double maxHi = 0.45 * fs;
+    centre = std::clamp(centre, 0.5 * bw + 10.0, std::max(0.5 * bw + 10.0, maxHi - 0.5 * bw));
+    lo = centre - 0.5 * bw;
+    hi = centre + 0.5 * bw;
+}
+
+inline FilterDesign designCrystalFilter(const FilterSpec& spec, double fs)
+{
+    FilterDesign d;
+    d.n = std::clamp(spec.poles, 1, kMaxPoles);
+    const double bw = std::clamp(spec.bandwidthHz, 50.0, 0.45 * fs);
+    passbandFor(bw, spec.ifShiftHz, fs, d.loHz, d.hiHz, d.centreHz);
+
+    const int N = d.n;
+    const double halfBw = std::min(0.5 * bw, 0.24 * fs);
+    const double wc = 2.0 * fs * std::tan(kPi * halfBw / fs); // pre-warped analog cutoff
+    const cd rot = std::polar(1.0, kTwoPi * d.centreHz / fs);
+    d.q = rot;
+
+    const bool cheby = spec.rippleDb > 1.0e-3;
+    double sh = 1.0, ch = 1.0;
+    if (cheby)
+    {
+        const double eps = std::sqrt(std::pow(10.0, spec.rippleDb / 10.0) - 1.0);
+        const double mu = std::asinh(1.0 / eps) / N;
+        sh = std::sinh(mu);
+        ch = std::cosh(mu);
+    }
+
+    for (int k = 0; k < N; ++k)
+    {
+        const double th = kPi * (2.0 * k + 1.0) / (2.0 * N);
+        const cd pa = wc * cd(-sh * std::sin(th), ch * std::cos(th)); // analog LP prototype pole
+        const cd pz = (1.0 + pa / (2.0 * fs)) / (1.0 - pa / (2.0 * fs)); // bilinear
+        d.p[k] = pz * rot;
+    }
+
+    // Butterworth-Van Dyke notches: the parallel resonance (C0) of each crystal
+    // sits a little above its series resonance. Stagger them across the upper
+    // skirt; each notch is a zero on the unit circle with a pole just inside it.
+    for (int k = 0; k < N; ++k)
+    {
+        const double frac = N > 1 ? double(k) / (N - 1) : 0.0;
+        const double fn = d.hiHz + bw * (0.10 + 0.55 * frac * frac) + 15.0;
+        const double notchWidth = std::max(8.0, bw * (0.06 + 0.08 * frac)); // Hz
+        d.hasNotch[k] = fn < 0.48 * fs;
+        if (d.hasNotch[k])
+        {
+            d.nz[k] = std::polar(1.0, kTwoPi * fn / fs);
+            d.np[k] = d.nz[k] * std::exp(-kPi * notchWidth / fs);
+        }
+    }
+
+    // Normalise each section to unity at the centre, then fix the overall peak.
+    const cd zc = std::polar(1.0, -kTwoPi * d.centreHz / fs);
+    for (int k = 0; k < N; ++k)
+    {
+        cd s = (1.0 + d.q * zc) / (1.0 - d.p[k] * zc);
+        if (d.hasNotch[k]) s *= (1.0 - d.nz[k] * zc) / (1.0 - d.np[k] * zc);
+        d.g[k] = 1.0 / std::abs(s);
+    }
+    // Ripple trough at centre (even-order Chebyshev) and notch tilt: measure the
+    // real passband peak and normalise it to 0 dB so feedback stays bounded.
+    double peak = 0.0;
+    for (int i = 0; i <= 64; ++i)
+    {
+        const double f = d.loHz + (d.hiHz - d.loHz) * i / 64.0;
+        peak = std::max(peak, std::abs(d.response(f, fs)));
+    }
+    if (peak > 0.0)
+    {
+        const double corr = std::pow(1.0 / peak, 1.0 / N);
+        for (int k = 0; k < N; ++k) d.g[k] *= corr;
+    }
+    return d;
+}
+
+//==============================================================================
+struct Params
+{
+    double detuneHz = 0.0;   // +-1000
+    double spreadHz = 0.0;   // L gets -spread, R gets +spread
+    double bandwidthHz = 2400.0;
+    double ifShiftHz = 0.0;
+    int poles = 6;
+    double rippleDb = 0.5;
+    int sideband = 0;        // 0 = USB, 1 = LSB
+    double driveDb = 0.0;    // 0..30
+    double feedback = 0.0;   // -0.95..0.95
+    double mix = 1.0;        // 0..1
+    double outputDb = 0.0;
+    bool nuke = false;       // 1176 "all buttons in" mode on the wet signal
+};
+
+//==============================================================================
+// "Nuke": the 1176 all-buttons-in trick. Pressing every ratio button shifts the
+// FET bias so the gain computer over-compresses (output *drops* as input rises
+// past threshold), attack lags just enough to let a crack of transient through,
+// release pumps, and the output stage distorts. Here it sits on the wet signal
+// after the feedback tap, so it can't push the feedback loop into self-oscillation;
+// what it does is drag the crystal ringing and the barberpole tails right up front.
+class Nuke
+{
+public:
+    void prepare(double fs)
+    {
+        atk = 1.0 - std::exp(-1.0 / (0.0008 * fs));      // ~0.8 ms: lets a click of transient through
+        relFast = 1.0 - std::exp(-1.0 / (0.060 * fs));   // pumping
+        relSlow = 1.0 - std::exp(-1.0 / (0.250 * fs));   // programme-dependent hold-down
+        grSmooth = 1.0 - std::exp(-1.0 / (0.0003 * fs));
+        reset();
+    }
+    void reset() { envFast = envSlow = 0.0; grDb = 0.0; }
+
+    // Linked detector: feed the peak across channels, get a gain to apply to all.
+    double gainFor(double peak)
+    {
+        envFast += (peak > envFast ? atk : relFast) * (peak - envFast);
+        envSlow += (peak > envSlow ? atk * 0.1 : relSlow) * (peak - envSlow);
+        const double env = std::max(envFast, 0.5 * envSlow);
+        const double levelDb = 20.0 * std::log10(env + 1e-9);
+        const double over = levelDb - kThresholdDb;
+        // soft knee, then a slope beyond limiting (ratio "more than infinite")
+        double target = 0.0;
+        if (over > kKneeDb) target = over * kSlope;
+        else if (over > -kKneeDb) target = kSlope * (over + kKneeDb) * (over + kKneeDb) / (4.0 * kKneeDb);
+        target = std::min(target, kMaxGrDb);
+        grDb += grSmooth * (target - grDb);
+        return std::pow(10.0, (kMakeupDb - grDb) / 20.0);
+    }
+
+    // FET output stage: asymmetric soft clip, unity slope at 0.
+    static double saturate(double x)
+    {
+        constexpr double b = 0.18, k = 1.25;
+        const double tb = std::tanh(b);
+        return (std::tanh(k * x + b) - tb) / (k * (1.0 - tb * tb));
+    }
+
+    double gainReductionDb() const { return grDb; }
+
+private:
+    static constexpr double kThresholdDb = -30.0;
+    static constexpr double kKneeDb = 3.0;
+    static constexpr double kSlope = 1.12;   // >1: over-compression
+    static constexpr double kMaxGrDb = 40.0;
+    static constexpr double kMakeupDb = 20.0;
+    double atk = 0.1, relFast = 0.001, relSlow = 0.0001, grSmooth = 0.1;
+    double envFast = 0, envSlow = 0, grDb = 0;
+};
+
+class Engine
+{
+public:
+    void prepare(double sampleRate, int numChannels)
+    {
+        fs = sampleRate;
+        chans.assign((size_t) std::max(1, numChannels), Channel {});
+        // ~20 ms smoothing for audio-rate params, ~40 ms for filter geometry
+        smoothCoef = 1.0 - std::exp(-1.0 / (0.020 * fs));
+        geomCoef = 1.0 - std::exp(-(double) kCoefInterval / (0.040 * fs));
+        nukeStage.prepare(fs);
+        snapToTargets();
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto& c : chans)
+        {
+            c.hil.reset();
+            c.xPrev.fill({});
+            c.s1.fill({});
+            c.v1.fill({});
+            c.uPrev.fill({});
+            c.phaseU = c.phaseL = 0.0;
+            c.fbPrev = 0.0;
+        }
+        counter = 0;
+        nukeStage.reset();
+    }
+
+    void setParams(const Params& p) { target = p; }
+
+    const FilterDesign& currentDesign() const { return des; }
+    double nukeGainReductionDb() const { return nukeStage.gainReductionDb(); }
+
+    // In-place processing of non-interleaved buffers.
+    void process(float* const* io, int numChannels, int numSamples)
+    {
+        numChannels = std::min<int>({ numChannels, (int) chans.size(), kMaxChannels });
+        std::array<double, kMaxChannels> dryS {}, wetS {};
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (counter-- <= 0)
+            {
+                counter = kCoefInterval - 1;
+                updateGeometry();
+            }
+            tickSmoothers();
+
+            const double g = std::pow(10.0, cur.driveDb / 20.0);
+            const bool driven = cur.driveDb > 0.01;
+            const double driveNorm = cur.driveDb / 30.0;
+            const double bias = 0.25 * driveNorm;               // diode mismatch -> even harmonics
+            const double tb = std::tanh(bias);
+            const double slope = g * (1.0 - tb * tb);
+            const double makeup = std::sqrt(g);
+            const double loK = 3.0 * driveNorm;                 // LO squaring under overdrive
+            const double loNorm = loK > 1e-3 ? 1.0 / std::tanh(loK) : 1.0;
+            const double outGain = std::pow(10.0, cur.outputDb / 20.0);
+            const double fCarrierL = des.loHz + des.hiHz;       // LSB: invert band onto itself
+
+            for (int c = 0; c < numChannels; ++c)
+            {
+                Channel& ch = chans[(size_t) c];
+                const double dry = io[c][i];
+                const double spread = numChannels > 1 ? (c == 0 ? -cur.spreadHz : cur.spreadHz) : 0.0;
+                const double fU = cur.detuneHz + spread;
+                const double fL = fCarrierL + cur.detuneHz + spread;
+
+                // 1. feedback + Hilbert
+                const double in = dry + cur.feedback * ch.fbPrev;
+                cd w = ch.hil.process(in);
+
+                // 2. crystal ladder
+                for (int k = 0; k < des.n; ++k)
+                {
+                    const cd u = des.g[k] * (w + des.q * ch.xPrev[(size_t) k]) + des.p[k] * ch.s1[(size_t) k];
+                    ch.xPrev[(size_t) k] = w;
+                    ch.s1[(size_t) k] = u;
+                    if (des.hasNotch[(size_t) k])
+                    {
+                        const cd v = u - des.nz[(size_t) k] * ch.uPrev[(size_t) k] + des.np[(size_t) k] * ch.v1[(size_t) k];
+                        ch.uPrev[(size_t) k] = u;
+                        ch.v1[(size_t) k] = v;
+                        w = v;
+                    }
+                    else
+                    {
+                        w = u;
+                    }
+                }
+
+                // 4. mixer drive (diode-ring style saturation of each port)
+                double I = w.real(), Q = w.imag();
+                if (driven)
+                {
+                    I = (std::tanh(g * I + bias) - tb) / slope * makeup;
+                    Q = (std::tanh(g * Q + bias) - tb) / slope * makeup;
+                }
+
+                // 3. complex oscillator: Re(w e^{j phi}) or Re(conj(w) e^{j phi})
+                ch.phaseU = wrap(ch.phaseU + kTwoPi * fU / fs);
+                ch.phaseL = wrap(ch.phaseL + kTwoPi * fL / fs);
+                const double yU = lo(std::cos(ch.phaseU), loK, loNorm) * I - lo(std::sin(ch.phaseU), loK, loNorm) * Q;
+                const double yL = lo(std::cos(ch.phaseL), loK, loNorm) * I + lo(std::sin(ch.phaseL), loK, loNorm) * Q;
+                double wet = yU + cur.sideband * (yL - yU); // cur.sideband is smoothed 0..1
+
+                // 5. feedback tap (without makeup so loop gain stays <= |fb|),
+                //    soft-limited so the loop can never run away.
+                if (! std::isfinite(wet)) { wet = 0.0; resetChannel(ch); }
+                const double tap = driven ? wet / makeup : wet;
+                ch.fbPrev = 1.5 * std::tanh(tap / 1.5);
+
+                dryS[(size_t) c] = dry;
+                wetS[(size_t) c] = wet;
+            }
+
+            // 6. Nuke (stereo-linked), crossfaded in/out
+            double peak = 0.0;
+            for (int c = 0; c < numChannels; ++c) peak = std::max(peak, std::abs(wetS[(size_t) c]));
+            const double ng = nukeStage.gainFor(peak);
+            if (cur.nuke > 1e-4)
+                for (int c = 0; c < numChannels; ++c)
+                {
+                    const double n = Nuke::saturate(wetS[(size_t) c] * ng);
+                    wetS[(size_t) c] += cur.nuke * (n - wetS[(size_t) c]);
+                }
+
+            for (int c = 0; c < numChannels; ++c)
+            {
+                const double dry = dryS[(size_t) c];
+                io[c][i] = (float) ((dry + cur.mix * (wetS[(size_t) c] - dry)) * outGain);
+            }
+        }
+    }
+
+private:
+    static constexpr int kCoefInterval = 16;
+    static constexpr int kMaxChannels = 8;
+
+    struct Channel
+    {
+        HilbertPair hil;
+        std::array<cd, kMaxPoles> xPrev {}, s1 {}, uPrev {}, v1 {};
+        double phaseU = 0, phaseL = 0, fbPrev = 0;
+    };
+    struct Smoothed
+    {
+        double detuneHz, spreadHz, logBw, ifShiftHz, rippleDb, sideband, driveDb, feedback, mix, outputDb, nuke;
+        int poles;
+    };
+
+    static double wrap(double ph) { return ph >= kPi ? ph - kTwoPi : (ph < -kPi ? ph + kTwoPi : ph); }
+    static double lo(double v, double k, double norm) { return k > 1e-3 ? std::tanh(k * v) * norm : v; }
+
+    void resetChannel(Channel& ch)
+    {
+        ch.hil.reset();
+        ch.xPrev.fill({}); ch.s1.fill({}); ch.uPrev.fill({}); ch.v1.fill({});
+        ch.fbPrev = 0;
+    }
+
+    void snapToTargets()
+    {
+        cur.detuneHz = target.detuneHz;
+        cur.spreadHz = target.spreadHz;
+        cur.logBw = std::log(target.bandwidthHz);
+        cur.ifShiftHz = target.ifShiftHz;
+        cur.rippleDb = target.rippleDb;
+        cur.sideband = target.sideband;
+        cur.driveDb = target.driveDb;
+        cur.feedback = target.feedback;
+        cur.mix = target.mix;
+        cur.outputDb = target.outputDb;
+        cur.nuke = target.nuke ? 1.0 : 0.0;
+        cur.poles = target.poles;
+        designNow();
+    }
+
+    void tickSmoothers()
+    {
+        auto sm = [this](double& v, double t) { v += smoothCoef * (t - v); };
+        sm(cur.detuneHz, target.detuneHz);
+        sm(cur.spreadHz, target.spreadHz);
+        sm(cur.sideband, (double) target.sideband);
+        sm(cur.driveDb, target.driveDb);
+        sm(cur.feedback, target.feedback);
+        sm(cur.mix, target.mix);
+        sm(cur.outputDb, target.outputDb);
+        sm(cur.nuke, target.nuke ? 1.0 : 0.0);
+    }
+
+    void updateGeometry()
+    {
+        const double tBw = std::log(target.bandwidthHz);
+        const bool moving = std::abs(tBw - cur.logBw) > 1e-5 || std::abs(target.ifShiftHz - cur.ifShiftHz) > 1e-3
+                            || std::abs(target.rippleDb - cur.rippleDb) > 1e-5 || target.poles != cur.poles;
+        if (! moving) return;
+        cur.logBw += geomCoef * (tBw - cur.logBw);
+        cur.ifShiftHz += geomCoef * (target.ifShiftHz - cur.ifShiftHz);
+        cur.rippleDb += geomCoef * (target.rippleDb - cur.rippleDb);
+        if (target.poles != cur.poles)
+        {
+            // newly added sections start from silence
+            for (auto& ch : chans)
+                for (int k = cur.poles; k < kMaxPoles; ++k)
+                {
+                    ch.xPrev[(size_t) k] = {}; ch.s1[(size_t) k] = {}; ch.uPrev[(size_t) k] = {}; ch.v1[(size_t) k] = {};
+                }
+            cur.poles = target.poles;
+        }
+        designNow();
+    }
+
+    void designNow()
+    {
+        FilterSpec s;
+        s.bandwidthHz = std::exp(cur.logBw);
+        s.ifShiftHz = cur.ifShiftHz;
+        s.poles = cur.poles;
+        s.rippleDb = cur.rippleDb;
+        des = designCrystalFilter(s, fs);
+    }
+
+    double fs = 48000.0;
+    double smoothCoef = 0.001, geomCoef = 0.01;
+    int counter = 0;
+    Params target;
+    Smoothed cur {};
+    FilterDesign des;
+    std::vector<Channel> chans;
+    Nuke nukeStage;
+};
+
+} // namespace ssb

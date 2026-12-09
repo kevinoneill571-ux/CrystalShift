@@ -45,6 +45,46 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<APF>(juce::ParameterID { "output", 1 }, "Output", Range(-24.f, 12.f, 0.1f), 0.f,
                                 juce::AudioParameterFloatAttributes().withLabel("dB")));
     l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "nuke", 1 }, "Nuke", false));
+    l.add(std::make_unique<APF>(juce::ParameterID { "color", 1 }, "Color", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "colorband", 1 }, "Color Band",
+                                                       juce::StringArray { "Lows", "Low-Mids", "Highs" }, 0));
+    l.add(std::make_unique<APF>(juce::ParameterID { "comp", 1 }, "Compression", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "ratio", 1 }, "Ratio",
+                                                       juce::StringArray { "2:1", "4:1", "8:1", "20:1" }, 1));
+    l.add(std::make_unique<APF>(juce::ParameterID { "wah", 1 }, "Wah", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "wahrate", 1 }, "Wah Rate", logRange(0.1f, 8.f), 1.5f, hz()));
+
+    // Output low cut: independent, last in the chain. Off by default; the knob starts at 0 Hz.
+    l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "lowcut", 1 }, "Low Cut", false));
+    l.add(std::make_unique<APF>(juce::ParameterID { "lowcutfreq", 1 }, "Low Cut Freq", Range(0.f, 1000.f, 0.1f, 0.45f), 0.f, hz()));
+
+    // Two LFOs, modelled on Ableton's LFO device. LFO 1 -> Color Band, LFO 2 -> Wah.
+    const juce::StringArray waves { "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" };
+    juce::StringArray divs;
+    for (auto* n : ssb::kSyncNames) divs.add(n);
+    auto pct = juce::AudioParameterFloatAttributes().withLabel("%");
+    for (int n = 1; n <= 2; ++n)
+    {
+        const juce::String id = "lfo" + juce::String(n), name = "LFO " + juce::String(n) + " ";
+        auto pid = [&](const char* s) { return juce::ParameterID { id + s, 1 }; };
+        l.add(std::make_unique<juce::AudioParameterChoice>(pid("wave"), name + "Waveform", waves, 0));
+        l.add(std::make_unique<APF>(pid("shape"), name + "Shape", Range(-100.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<juce::AudioParameterInt>(pid("steps"), name + "Steps", 0, 24, 0,
+              juce::AudioParameterIntAttributes().withStringFromValueFunction([](int v, int) { return v < 2 ? juce::String("Off") : juce::String(v); })));
+        l.add(std::make_unique<juce::AudioParameterBool>(pid("sync"), name + "Sync", false));
+        l.add(std::make_unique<APF>(pid("rate"), name + "Rate", logRange(0.01f, 40.f), 1.f, hz()));
+        l.add(std::make_unique<juce::AudioParameterChoice>(pid("div"), name + "Sync Rate", divs, 6));
+        l.add(std::make_unique<APF>(pid("depth"), name + "Depth", Range(0.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<APF>(pid("offset"), name + "Offset", Range(-100.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<APF>(pid("phase"), name + "Phase", Range(0.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<APF>(pid("jitter"), name + "Jitter", Range(0.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<APF>(pid("smooth"), name + "Smooth", Range(0.f, 100.f, 0.1f), 0.f, pct));
+        l.add(std::make_unique<juce::AudioParameterChoice>(pid("polarity"), name + "Polarity", juce::StringArray { "Bipolar", "Unipolar" }, 0));
+        l.add(std::make_unique<juce::AudioParameterBool>(pid("hold"), name + "Hold", false));
+    }
     return l;
 }
 
@@ -72,7 +112,73 @@ ssb::Params CrystalShiftProcessor::readParams() const
     p.mix = v("mix") / 100.0;
     p.outputDb = v("output");
     p.nuke = v("nuke") > 0.5;
+    p.colorAmount = v("color") / 100.0;
+    p.colorBand = (int) std::lround(v("colorband"));
+    p.compAmount = v("comp") / 100.0;
+    p.compRatio = (int) std::lround(v("ratio"));
+    p.wahDepth = v("wah") / 100.0;
+    p.wahRateHz = v("wahrate");
+    p.lowCutOn = v("lowcut") > 0.5;
+    p.lowCutHz = v("lowcutfreq");
+    for (int n = 0; n < 2; ++n)
+    {
+        const juce::String id = "lfo" + juce::String(n + 1);
+        auto lv = [&](const char* s) { return (double) apvts.getRawParameterValue(id + s)->load(); };
+        auto& l = p.lfo[(size_t) n];
+        l.wave = (int) std::lround(lv("wave"));
+        l.shape = lv("shape") / 100.0;
+        l.steps = (int) std::lround(lv("steps"));
+        l.sync = lv("sync") > 0.5;
+        l.rateHz = lv("rate");
+        l.syncIndex = (int) std::lround(lv("div"));
+        l.depth = lv("depth") / 100.0;
+        l.offset = lv("offset") / 100.0;
+        l.phase = lv("phase") / 100.0;
+        l.jitter = lv("jitter") / 100.0;
+        l.smooth = lv("smooth") / 100.0;
+        l.unipolar = lv("polarity") > 0.5;
+        l.hold = lv("hold") > 0.5;
+    }
     return p;
+}
+
+//==============================================================================
+static float presetValueFor(const CrystalPreset& preset, const juce::RangedAudioParameter& param)
+{
+    for (const auto& [id, value] : preset.values)
+        if (param.getParameterID() == id) return value;
+    return param.convertFrom0to1(param.getDefaultValue());
+}
+
+void CrystalShiftProcessor::applyPreset(int index)
+{
+    const auto& presets = crystalPresets();
+    if (index < 0 || index >= (int) presets.size()) return;
+    const auto& preset = presets[(size_t) index];
+    // Every parameter goes back to its default first, so presets never inherit
+    // leftovers from the previous one. Quartz is exactly the defaults.
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+        {
+            rp->beginChangeGesture();
+            rp->setValueNotifyingHost(rp->convertTo0to1(presetValueFor(preset, *rp)));
+            rp->endChangeGesture();
+        }
+    apvts.state.setProperty("crystal", index, nullptr);
+}
+
+int CrystalShiftProcessor::currentPreset() const { return (int) apvts.state.getProperty("crystal", 0); }
+
+bool CrystalShiftProcessor::presetEdited() const
+{
+    const auto& presets = crystalPresets();
+    const int index = currentPreset();
+    if (index < 0 || index >= (int) presets.size()) return false;
+    for (auto* p : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
+            if (std::abs(rp->getValue() - rp->convertTo0to1(presetValueFor(presets[(size_t) index], *rp))) > 0.002f)
+                return true;
+    return false;
 }
 
 void CrystalShiftProcessor::prepareToPlay(double sampleRate, int)
@@ -94,6 +200,15 @@ void CrystalShiftProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     for (int c = getTotalNumInputChannels(); c < getTotalNumOutputChannels(); ++c)
         buffer.clear(c, 0, buffer.getNumSamples());
 
+    double bpm = 120.0, ppq = -1.0;
+    bool playing = false;
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+        {
+            if (auto b = pos->getBpm()) bpm = *b;
+            if (auto q = pos->getPpqPosition()) { ppq = *q; playing = pos->getIsPlaying(); }
+        }
+    engine.setTransport(bpm, ppq, playing);
     engine.setParams(readParams());
     engine.process(buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples());
 }

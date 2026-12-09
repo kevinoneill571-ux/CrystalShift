@@ -8,15 +8,21 @@
 //      + C0 parallel-resonance notch) -> w
 //   -> complex mixer  Re( w * e^{j phi} )   (USB)   or   Re( conj(w) * e^{j phi} ) (LSB)
 //      with optional diode-ring saturation -> y
+//   -> Color (band saturation) -> Compressor -> Auto-wah        (ToneStages.h)
+//      LFO 1 -> Color Band position, LFO 2 -> Wah amount        (Modulation.h)
 //   -> [NUKE: 1176 "all buttons in" style FET compressor, stereo-linked]
-//   -> dry/wet mix -> output
+//   -> dry/wet mix -> output gain -> LOW CUT (independent, very last)
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <vector>
+
+#include "Modulation.h"
+#include "ToneStages.h"
 
 namespace ssb
 {
@@ -216,6 +222,15 @@ struct Params
     double mix = 1.0;        // 0..1
     double outputDb = 0.0;
     bool nuke = false;       // 1176 "all buttons in" mode on the wet signal
+    double colorAmount = 0.0; // 0..1 band saturation
+    int colorBand = 0;        // Color::Band
+    double compAmount = 0.0;  // 0..1 (0 = off)
+    int compRatio = 1;        // index into Compressor::kRatios (2, 4, 8, 20)
+    double wahDepth = 0.0;    // 0..1 (0 = off)
+    double wahRateHz = 1.5;   // rocking-foot LFO rate
+    std::array<LfoSettings, 2> lfo {}; // [0] -> Color Band, [1] -> Wah
+    bool lowCutOn = false;
+    double lowCutHz = 0.0;    // 0..1000
 };
 
 //==============================================================================
@@ -286,6 +301,12 @@ public:
         smoothCoef = 1.0 - std::exp(-1.0 / (0.020 * fs));
         geomCoef = 1.0 - std::exp(-(double) kCoefInterval / (0.040 * fs));
         nukeStage.prepare(fs);
+        color.prepare(fs, (int) chans.size());
+        comp.prepare(fs);
+        wah.prepare(fs, (int) chans.size());
+        lowCut.prepare(fs, (int) chans.size());
+        lfos[0].prepare(fs, 0x1234567u);
+        lfos[1].prepare(fs, 0x7654321u);
         snapToTargets();
         reset();
     }
@@ -304,7 +325,26 @@ public:
         }
         counter = 0;
         nukeStage.reset();
+        color.reset();
+        comp.reset();
+        wah.reset();
+        for (auto& l : lfos) l.reset();
+        lowCut.reset(target.lowCutOn, target.lowCutHz);
     }
+
+    // Host transport, once per block. ppqAtStart < 0 when stopped / unknown.
+    void setTransport(double bpm, double ppqAtStart, bool playing)
+    {
+        hostBpm = bpm > 0.0 ? bpm : 120.0;
+        hostPpq = playing ? ppqAtStart : -1.0;
+    }
+
+    // Thread-safe: the UI's Retrigger buttons call this.
+    void retriggerLfo(int i) { if (i >= 0 && i < 2) retrigFlag[(size_t) i].store(true); }
+
+    // For the UI: latest LFO phase (0..1) and output (-1..1).
+    float lfoPhase(int i) const { return uiPhase[(size_t) i].load(); }
+    float lfoValue(int i) const { return uiValue[(size_t) i].load(); }
 
     void setParams(const Params& p) { target = p; }
 
@@ -324,6 +364,15 @@ public:
                 updateGeometry();
             }
             tickSmoothers();
+
+            // LFOs (one per sample, shared by all channels)
+            const double ppqNow = hostPpq >= 0.0 ? hostPpq + i * hostBpm / 60.0 / fs : -1.0;
+            for (int l = 0; l < 2; ++l)
+                if (retrigFlag[(size_t) l].exchange(false)) lfos[(size_t) l].retrigger();
+            const double mod1 = lfos[0].tick(target.lfo[0], hostBpm, ppqNow);
+            const double mod2 = lfos[1].tick(target.lfo[1], hostBpm, ppqNow);
+            colorBandWeights(cur.colorBandPos + 2.0 * mod1, cur.colorW.data());
+            const double wahAmt = std::clamp(cur.wahDepth + mod2, 0.0, 1.0);
 
             const double g = std::pow(10.0, cur.driveDb / 20.0);
             const bool driven = cur.driveDb > 0.01;
@@ -393,7 +442,33 @@ public:
                 wetS[(size_t) c] = wet;
             }
 
-            // 6. Nuke (stereo-linked), crossfaded in/out
+            // 6. Color: band-focused analog saturation
+            for (int c = 0; c < numChannels; ++c)
+                wetS[(size_t) c] = color.process(c, wetS[(size_t) c], cur.colorAmount, cur.colorW.data());
+
+            // 7. Compressor (stereo-linked); amount 0 = bypass
+            {
+                double pk = 0.0;
+                for (int c = 0; c < numChannels; ++c) pk = std::max(pk, std::abs(wetS[(size_t) c]));
+                const double cg = comp.gainFor(pk, cur.compAmount, Compressor::kRatios[std::clamp(target.compRatio, 0, 3)]);
+                const double engage = std::min(1.0, cur.compAmount * 20.0);
+                if (engage > 1e-5)
+                    for (int c = 0; c < numChannels; ++c) wetS[(size_t) c] *= 1.0 + engage * (cg - 1.0);
+            }
+
+            // 8. Auto-wah (runs always so engaging it doesn't click)
+            {
+                double pk = 0.0;
+                for (int c = 0; c < numChannels; ++c) pk = std::max(pk, std::abs(wetS[(size_t) c]));
+                wah.tick(pk, target.wahRateHz);
+                for (int c = 0; c < numChannels; ++c)
+                {
+                    const double wv = wah.process(c, wetS[(size_t) c]);
+                    wetS[(size_t) c] += wahAmt * (wv - wetS[(size_t) c]);
+                }
+            }
+
+            // 9. Nuke (stereo-linked), crossfaded in/out
             double peak = 0.0;
             for (int c = 0; c < numChannels; ++c) peak = std::max(peak, std::abs(wetS[(size_t) c]));
             const double ng = nukeStage.gainFor(peak);
@@ -404,11 +479,19 @@ public:
                     wetS[(size_t) c] += cur.nuke * (n - wetS[(size_t) c]);
                 }
 
+            // 10. Output low cut: independent of everything above, applied last.
+            lowCut.tick(target.lowCutOn, target.lowCutHz);
             for (int c = 0; c < numChannels; ++c)
             {
                 const double dry = dryS[(size_t) c];
-                io[c][i] = (float) ((dry + cur.mix * (wetS[(size_t) c] - dry)) * outGain);
+                const double out = (dry + cur.mix * (wetS[(size_t) c] - dry)) * outGain;
+                io[c][i] = (float) lowCut.process(c, out);
             }
+        }
+        for (size_t l = 0; l < 2; ++l)
+        {
+            uiPhase[l].store((float) lfos[l].phase());
+            uiValue[l].store((float) lfos[l].value());
         }
     }
 
@@ -425,6 +508,8 @@ private:
     struct Smoothed
     {
         double detuneHz, spreadHz, logBw, ifShiftHz, rippleDb, sideband, driveDb, feedback, mix, outputDb, nuke;
+        double colorAmount, compAmount, wahDepth, colorBandPos;
+        std::array<double, 3> colorW;
         int poles;
     };
 
@@ -451,6 +536,11 @@ private:
         cur.mix = target.mix;
         cur.outputDb = target.outputDb;
         cur.nuke = target.nuke ? 1.0 : 0.0;
+        cur.colorAmount = target.colorAmount;
+        cur.compAmount = target.compAmount;
+        cur.wahDepth = target.wahDepth;
+        cur.colorBandPos = target.colorBand;
+        colorBandWeights(cur.colorBandPos, cur.colorW.data());
         cur.poles = target.poles;
         designNow();
     }
@@ -466,6 +556,10 @@ private:
         sm(cur.mix, target.mix);
         sm(cur.outputDb, target.outputDb);
         sm(cur.nuke, target.nuke ? 1.0 : 0.0);
+        sm(cur.colorAmount, target.colorAmount);
+        sm(cur.compAmount, target.compAmount);
+        sm(cur.wahDepth, target.wahDepth);
+        sm(cur.colorBandPos, (double) target.colorBand);
     }
 
     void updateGeometry()
@@ -508,6 +602,14 @@ private:
     FilterDesign des;
     std::vector<Channel> chans;
     Nuke nukeStage;
+    Color color;
+    Compressor comp;
+    AutoWah wah;
+    LowCut lowCut;
+    std::array<Lfo, 2> lfos;
+    std::array<std::atomic<bool>, 2> retrigFlag {};
+    std::array<std::atomic<float>, 2> uiPhase {}, uiValue {};
+    double hostBpm = 120.0, hostPpq = -1.0;
 };
 
 } // namespace ssb

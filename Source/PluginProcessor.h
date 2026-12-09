@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "SSBCore.h"
+#include "Presets.h"
 
 class CrystalShiftProcessor : public juce::AudioProcessor
 {
@@ -31,6 +32,16 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     ssb::Params readParams() const;
+
+    // Crystal-type presets (message thread only).
+    void applyPreset(int index);
+    int currentPreset() const;
+    bool presetEdited() const;
+
+    // LFO state for the UI, and the Retrigger buttons.
+    float lfoPhase(int i) const { return engine.lfoPhase(i); }
+    float lfoValue(int i) const { return engine.lfoValue(i); }
+    void retriggerLfo(int i) { engine.retriggerLfo(i); }
 
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();

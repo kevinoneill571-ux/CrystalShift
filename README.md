@@ -28,7 +28,56 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Drive | 0–30 dB | 0 = exactly linear |
 | Feedback | ±95 % | barberpole |
 | Nuke | on / off | 1176 "all buttons in" mode on the wet signal (see below) |
+| Color | 0–100 % | band-focused analog saturation (0 = off) |
+| Color Band | Lows / Low-Mids / Highs | which band gets saturated; the rest passes clean |
+| Comp | 0–100 % | compressor: threshold −6 → −36 dBFS, auto make-up (0 = off) |
+| Ratio | 2:1 / 4:1 / 8:1 / 20:1 | compressor ratio |
+| Wah | 0–100 % | auto-wah depth (0 = off) |
+| Wah Rate | 0.1–8 Hz | speed of the rocking-foot LFO; playing harder also opens the pedal |
 | Mix, Output | | |
+
+### Low cut (right-hand panel)
+An output high-pass that is completely separate from everything else. It's the very last thing in the chain, after Mix and Output.
+- **Off by default.** The ON/OFF button engages it at the knob's current setting, which starts at 0 Hz, where it's exactly transparent.
+- **The big knob** sweeps it from 0 Hz to 1 kHz (24 dB/oct Butterworth: −3 dB at the set frequency). Double-click to return to 0 Hz.
+- **Turning it off** only bypasses the filter. Every other control, and the knob position, stays as you left it. Switching crossfades over about 10 ms, so it never clicks.
+- **Presets:** only **Amethyst** switches it on (420 Hz). Every other preset sets it off.
+
+### LFOs
+Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. **LFO 1 → Color Band** and **LFO 2 → Wah**.
+
+| Control | What it does |
+|---|---|
+| Waveform | Sine, Up, Down, Triangle, Square, Random (sample & hold), Bin (random ±1), Stray (smooth random), Glider (holds, then glides to the next random value) |
+| Bipolar / Unipolar | moves the target both ways around its knob value, or upward only |
+| Sync | Rate in Hz (0.01–40) or tempo-synced (8 bars … 1/32, with dotted and triplet values). While the host plays, synced LFOs lock to the song position |
+| Hold | freezes the output at its current value |
+| R | Retrigger: restarts the cycle from the Phase position |
+| Shape | skews the cycle (pulse width for Square); no effect on the random waves |
+| Steps | turns the wave into a 2–24 step staircase (Off below 2; no effect on Square/Random/Bin) |
+| Depth | modulation amount. **Default 0, so the LFOs are silent until you turn this up** |
+| Offset | shifts the modulation centre up or down |
+| Phase | start position in the cycle |
+| Jitter | adds randomness |
+| Smooth | slews sharp edges (up to half a cycle); a 2 ms floor keeps square waves click-free |
+
+- **LFO 1 → Color Band:** at full depth it sweeps the full Lows ↔ Highs range around the Color Band setting, crossfading between neighbouring bands so the saturation focus glides instead of jumping. You only hear it when **Color** is above 0.
+- **LFO 2 → Wah:** adds to the Wah amount (±100 % at full depth). This is separate from Wah Rate, which is the wah's own rocking-foot sweep. With Wah at 0, a Unipolar LFO 2 fades the wah in and out.
+- The waveform display shows the modulation as it's applied (Depth, Offset, Polarity), and the dot shows the live output.
+- The crystal-type presets leave both LFOs at their defaults (Depth 0).
+
+### Crystal types (sidebar presets)
+Each preset starts from the defaults and changes a few controls. "edited" appears once you move a knob away from the preset's value.
+
+| Crystal | Shift | Character |
+|---|---|---|
+| Quartz | 0 Hz | the defaults: clean SSB filter, no colour |
+| Amethyst | +180 Hz | 6 kHz wide, 3 dB mixer drive, 55 % Color on Highs, 3 Hz spread, low cut on at 420 Hz |
+| Smokey | −120 Hz | 45 % Color on Low-Mids, 4 dB drive, Comp 50 % at 4:1, 12 % feedback |
+| Garnet | −350 Hz | passband raised 200 Hz (so the shift doesn't fold), 7 poles, 60 % Color on Lows |
+| Petrified Wood | −450 Hz | 8 poles, 70 % Color on Lows, Nuke on, Wah 80 % at 1.2 Hz, −4 dB out |
+
+Wet-path order: Color → Comp → Wah → Nuke, then Mix → Output → Low cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
 
 ### Nuke
 Pressing every ratio button on an 1176 shifts the FET bias. This mode copies the results:

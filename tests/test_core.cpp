@@ -1,8 +1,10 @@
 // Offline checks for SSBCore.h:  clang++ -std=c++17 -O2 -I../Source test_core.cpp -o test_core && ./test_core
 #include "SSBCore.h"
+#include "Presets.h"
 #include <chrono>
 #include <cstdio>
 #include <random>
+#include <string>
 
 using namespace ssb;
 static int failures = 0;
@@ -144,6 +146,16 @@ int main()
                 p.feedback = -0.95 + 1.9 * ud(rng);
                 p.ifShiftHz = -1000 + 2000 * ud(rng);
                 p.nuke = ud(rng) > 0.5;
+                p.colorAmount = ud(rng); p.colorBand = (int) (ud(rng) * 3);
+                p.compAmount = ud(rng); p.compRatio = (int) (ud(rng) * 4);
+                p.wahDepth = ud(rng); p.wahRateHz = 0.1 + 8 * ud(rng);
+                p.lowCutOn = ud(rng) > 0.5; p.lowCutHz = 1000 * ud(rng);
+                for (auto& l : p.lfo)
+                {
+                    l.wave = (int) (ud(rng) * 9); l.depth = ud(rng); l.offset = ud(rng) - 0.5; l.rateHz = 0.05 + 30 * ud(rng);
+                    l.sync = ud(rng) > 0.5; l.syncIndex = (int) (ud(rng) * 15); l.jitter = ud(rng); l.smooth = ud(rng);
+                    l.shape = 2 * ud(rng) - 1; l.steps = ud(rng) > 0.5 ? 2 + (int) (ud(rng) * 22) : 0; l.unipolar = ud(rng) > 0.5;
+                }
                 p.driveDb = 30 * ud(rng);
                 e.setParams(p);
             }
@@ -189,6 +201,173 @@ int main()
         check(std::abs(db(l0 / q0) - 40.0) < 1.0, "off: dynamics untouched");
         check(db(l1 / q1) < 15.0, "on: 40 dB of dynamics squashed below 15 dB");
         check(p1 < 1.2, "on: output peak stays sane");
+    }
+
+
+    std::printf("Color: band-focused saturation (harmonic 3 rel. fundamental, 0.5 amp in)\n");
+    {
+        auto h3 = [&](int band, double f) {
+            Color col; col.prepare(fs, 1);
+            double w[3] = { 0, 0, 0 }; w[band] = 1;
+            const int n = 48000;
+            std::vector<float> y((size_t) n);
+            for (int i = 0; i < n; ++i) y[(size_t) i] = (float) col.process(0, 0.5 * std::sin(kTwoPi * f * i / fs), 1.0, w);
+            return db(toneAmp(y, 3 * f, fs, n / 2) / toneAmp(y, f, fs, n / 2));
+        };
+        const double lowOnLow = h3(Color::Lows, 80), lowOnHigh = h3(Color::Lows, 4000);
+        const double hiOnHigh = h3(Color::Highs, 5000), hiOnLow = h3(Color::Highs, 80);
+        std::printf("    Lows : 80 Hz %.1f dB, 4 kHz %.1f dB\n    Highs: 5 kHz %.1f dB, 80 Hz %.1f dB\n", lowOnLow, lowOnHigh, hiOnHigh, hiOnLow);
+        check(lowOnLow > -30 && lowOnHigh < lowOnLow - 25, "Lows saturates the lows, leaves the highs clean");
+        check(hiOnHigh > -30 && hiOnLow < hiOnHigh - 25, "Highs saturates the highs, leaves the lows clean");
+    }
+
+    std::printf("Compressor 4:1, amount 0.5 (threshold -21 dBFS): static curve\n");
+    {
+        auto outAt = [&](double inDb) {
+            Compressor cp; cp.prepare(fs);
+            double g = 1; const double a = std::pow(10.0, inDb / 20);
+            for (int i = 0; i < 48000; ++i) g = cp.gainFor(a, 0.5, 4.0); // steady peak level
+            return inDb + db(g);
+        };
+        const double o40 = outAt(-40), o10 = outAt(-10), o0 = outAt(0);
+        std::printf("    in -40 -> %.1f, -10 -> %.1f, 0 -> %.1f dB (slope above thr %.2f)\n", o40, o10, o0, (o0 - o10) / 10);
+        check(std::abs((o0 - o10) / 10 - 0.25) < 0.03, "slope above threshold is 1/4");
+        check(std::abs((o40 + 40) - (o0 - o0) - 6.3) < 0.5, "below threshold: only auto make-up (+6.3 dB)");
+    }
+
+    std::printf("Auto-wah: sweep range over one LFO cycle\n");
+    {
+        AutoWah w; w.prepare(fs, 1);
+        double lo = 1e9, hi = 0;
+        for (int i = 0; i < (int) fs; ++i) { w.tick(0.0, 1.0); lo = std::min(lo, w.centreHz()); hi = std::max(hi, w.centreHz()); }
+        std::printf("    centre %.0f .. %.0f Hz with no input; ", lo, hi);
+        double hiEnv = 0;
+        for (int i = 0; i < 4800; ++i) { w.tick(0.9, 0.01); hiEnv = std::max(hiEnv, w.centreHz()); }
+        std::printf("loud input pushes it to %.0f Hz\n", hiEnv);
+        check(lo < 450 && hi > 1100, "LFO sweeps heel to toe");
+        check(hiEnv > 1300, "envelope alone (pedal at heel) opens it past 1.3 kHz");
+    }
+
+    std::printf("Presets-style chain: everything on, noise in\n");
+    {
+        Engine e; Params p;
+        p.detuneHz = -450; p.ifShiftHz = 300; p.bandwidthHz = 3000; p.colorAmount = 0.7; p.colorBand = 0;
+        p.nuke = true; p.wahDepth = 0.8; p.wahRateHz = 1.2; p.compAmount = 0.5;
+        e.setParams(p); e.prepare(fs, 2);
+        std::mt19937 rng(7); std::normal_distribution<float> nd(0.f, 0.3f);
+        std::vector<float> L(48000), R(48000);
+        for (size_t i = 0; i < L.size(); ++i) { L[i] = nd(rng); R[i] = nd(rng); }
+        float* io[2] = { L.data(), R.data() };
+        e.process(io, 2, 48000);
+        double pk = 0; bool fin = true;
+        for (size_t i = 0; i < L.size(); ++i) { fin &= std::isfinite(L[i]) && std::isfinite(R[i]); pk = std::max(pk, (double) std::abs(L[i])); }
+        std::printf("    peak %.2f\n", pk);
+        check(fin && pk < 2.0, "finite and bounded");
+    }
+
+    std::printf("LFOs (Ableton-style)\n");
+    {
+        // free-running 2 Hz sine: period from upward zero crossings
+        Lfo l; l.prepare(fs, 1);
+        LfoSettings s; s.wave = (int) LfoWave::Sine; s.rateHz = 2.0; s.depth = 1.0;
+        std::vector<int> ups; double prevV = 0;
+        for (int i = 0; i < 3 * (int) fs; ++i) { const double v = l.tick(s, 120, -1); if (prevV < 0 && v >= 0) ups.push_back(i); prevV = v; }
+        const double period = ups.size() >= 2 ? (ups.back() - ups.front()) / fs / (double) (ups.size() - 1) : 0;
+        std::printf("    free 2 Hz sine period %.4f s\n", period);
+        check(std::abs(period - 0.5) < 0.002, "free rate is accurate");
+
+        // tempo sync, 1/4 note at 120 BPM, locked to song position
+        Lfo ls; ls.prepare(fs, 2);
+        LfoSettings ss; ss.wave = (int) LfoWave::Sine; ss.sync = true; ss.syncIndex = 6; ss.depth = 1.0;
+        double v = 0; for (int i = 0; i < 2000; ++i) v = ls.tick(ss, 120, 0.25); // a quarter of the way into a beat
+        double v2 = 0; for (int i = 0; i < 2000; ++i) v2 = ls.tick(ss, 120, 7.75);
+        std::printf("    synced 1/4: ppq 0.25 -> %.3f, ppq 7.75 -> %.3f\n", v, v2);
+        check(v > 0.99 && v2 < -0.99, "synced LFO follows host song position");
+
+        // Phase, Shape, Unipolar, Offset, Hold
+        check(std::abs(Lfo::shapeValue(LfoWave::Square, 0.7, 0.5) - 1.0) < 1e-9, "Shape widens the Square pulse");
+        Lfo lu; lu.prepare(fs, 3);
+        LfoSettings su; su.wave = (int) LfoWave::Bin; su.rateHz = 20; su.depth = 1.0; su.unipolar = true;
+        double mn = 9; for (int i = 0; i < (int) fs; ++i) mn = std::min(mn, lu.tick(su, 120, -1));
+        check(mn >= -1e-9, "Unipolar never goes below the base value");
+        Lfo lh; lh.prepare(fs, 4);
+        LfoSettings sh; sh.wave = (int) LfoWave::Up; sh.rateHz = 1.0; sh.depth = 1.0;
+        for (int i = 0; i < 12000; ++i) lh.tick(sh, 120, -1);
+        sh.hold = true; const double a = lh.tick(sh, 120, -1); double b = a;
+        for (int i = 0; i < 12000; ++i) b = lh.tick(sh, 120, -1);
+        check(std::abs(a - b) < 0.01, "Hold freezes the output (within the 2 ms anti-click slew)");
+        double w[3]; colorBandWeights(0.5, w);
+        check(w[0] == 0.5 && w[1] == 0.5 && w[2] == 0.0, "Color Band position crossfades neighbouring bands");
+    }
+
+    std::printf("LFO 2 -> Wah: square LFO toggles the wah on a Wah=0 setting\n");
+    {
+        auto run = [&](bool lfoOn) {
+            Engine e; Params p; p.wahDepth = 0.0;
+            p.lfo[1].wave = (int) LfoWave::Square; p.lfo[1].rateHz = 1.0; p.lfo[1].depth = lfoOn ? 1.0 : 0.0; p.lfo[1].unipolar = true;
+            e.setParams(p); e.prepare(fs, 1);
+            std::mt19937 rng(3); std::normal_distribution<float> nd(0.f, 0.2f);
+            std::vector<float> x((size_t) fs); for (auto& v : x) v = nd(rng);
+            float* io[1] = { x.data() }; e.process(io, 1, (int) fs);
+            return x;
+        };
+        const auto off = run(false), on = run(true);
+        auto diff = [&](int a, int b) { double s = 0, r = 0; for (int i = a; i < b; ++i) { const double d = on[(size_t) i] - off[(size_t) i]; s += d * d; r += (double) off[(size_t) i] * off[(size_t) i]; } return db(std::sqrt(s / r)); };
+        const double first = diff(2400, 23000), second = diff(26000, 47000);
+        std::printf("    difference vs no LFO: first half %.1f dB, second half %.1f dB\n", first, second);
+        check(first > -10.0 && second < -60.0, "wah engaged on the high half of the cycle only");
+    }
+
+    std::printf("Output low cut (24 dB/oct, end of chain)\n");
+    {
+        auto render = [&](bool on, double hz, double f, int n = 48000) {
+            Engine e; Params p; p.mix = 0.0; // dry path only, so we see the low cut alone
+            p.lowCutOn = on; p.lowCutHz = hz;
+            e.setParams(p); e.prepare(fs, 1);
+            std::vector<float> x((size_t) n);
+            for (int i = 0; i < n; ++i) x[(size_t) i] = (float) (0.5 * std::sin(kTwoPi * f * i / fs));
+            float* io[1] = { x.data() }; e.process(io, 1, n);
+            return toneAmp(x, f, fs, n / 2) / 0.5;
+        };
+        const double off100 = render(false, 900, 100), on0 = render(true, 0, 100);
+        const double c100 = render(true, 1000, 100), c500 = render(true, 1000, 500), c1k = render(true, 1000, 1000), c5k = render(true, 1000, 5000);
+        std::printf("    off: 100 Hz %.2f dB | on @0 Hz: 100 Hz %.2f dB\n", db(off100), db(on0));
+        std::printf("    on @1 kHz: 100 Hz %.1f, 500 Hz %.1f, 1 kHz %.1f, 5 kHz %.2f dB\n", db(c100), db(c500), db(c1k), db(c5k));
+        check(std::abs(db(off100)) < 0.01 && std::abs(db(on0)) < 0.01, "off, and on at 0 Hz, are transparent");
+        check(c100 < 1e-3 && std::abs(db(c1k) + 3.0) < 0.3 && std::abs(db(c5k)) < 0.1, "1 kHz setting: -3 dB at 1 kHz, 24 dB/oct below");
+
+        // toggling: on -> off returns exactly to the unfiltered signal
+        Engine e; Params p; p.lowCutOn = true; p.lowCutHz = 900; p.detuneHz = 40; p.colorAmount = 0.5;
+        e.setParams(p); e.prepare(fs, 1);
+        Engine ref; Params pr = p; pr.lowCutOn = false; ref.setParams(pr); ref.prepare(fs, 1);
+        std::mt19937 rng(9); std::normal_distribution<float> nd(0.f, 0.2f);
+        std::vector<float> x(48000), y(48000);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = y[i] = nd(rng);
+        float* a[1] = { x.data() }; float* b[1] = { y.data() };
+        e.process(a, 1, 24000); ref.process(b, 1, 24000);
+        p.lowCutOn = false; e.setParams(p);
+        float* a2[1] = { x.data() + 24000 }; float* b2[1] = { y.data() + 24000 };
+        e.process(a2, 1, 24000); ref.process(b2, 1, 24000);
+        double maxd = 0; for (size_t i = 30000; i < x.size(); ++i) maxd = std::max(maxd, (double) std::abs(x[i] - y[i]));
+        check(maxd < 1e-6, "switching off returns to the exact un-cut sound (other settings untouched)");
+    }
+
+    std::printf("Presets: low cut only on Amethyst (420 Hz)\n");
+    {
+        bool ok = true;
+        for (const auto& pr : crystalPresets())
+        {
+            float on = 0, hz = 0;
+            for (const auto& [id, v] : pr.values)
+            {
+                if (std::string(id) == "lowcut") on = v;
+                if (std::string(id) == "lowcutfreq") hz = v;
+            }
+            const bool amethyst = std::string(pr.name) == "Amethyst";
+            std::printf("    %-15s low cut %s%s\n", pr.name, on > 0.5f ? "ON @ " : "off", on > 0.5f ? (std::to_string((int) hz) + " Hz").c_str() : "");
+            ok &= amethyst ? (on > 0.5f && hz == 420.f) : (on < 0.5f);
+        }
+        check(ok, "only Amethyst engages the low cut");
     }
 
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nall checks passed\n", failures);

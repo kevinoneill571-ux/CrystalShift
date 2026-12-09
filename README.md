@@ -44,10 +44,11 @@ An output high-pass that is completely separate from everything else. It's the v
 - **Presets:** only **Amethyst** switches it on (420 Hz). Every other preset sets it off.
 
 ### LFOs
-Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. **LFO 1 → Color Band** and **LFO 2 → Wah**.
+Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **Target** knob that picks the control it modulates. Both start at **OFF**.
 
 | Control | What it does |
 |---|---|
+| Target | the control this LFO modulates: OFF, Detune, Spread, Bandwidth, IF Shift, Poles, Ripple, Sideband, Drive, Feedback, Color, Color Band, Comp, Ratio, Nuke, Wah, Wah Rate, Mix, Output, Low Cut, Low Cut Freq, or the other LFO's Rate or Depth. Double-click for OFF. The lane title shows the current target |
 | Waveform | Sine, Up, Down, Triangle, Square, Random (sample & hold), Bin (random ±1), Stray (smooth random), Glider (holds, then glides to the next random value) |
 | Bipolar / Unipolar | moves the target both ways around its knob value, or upward only |
 | Sync | Rate in Hz (0.01–40) or tempo-synced (8 bars … 1/32, with dotted and triplet values). While the host plays, synced LFOs lock to the song position |
@@ -61,10 +62,13 @@ Two modulators along the bottom of the window, modelled on Ableton Live's LFO de
 | Jitter | adds randomness |
 | Smooth | slews sharp edges (up to half a cycle); a 2 ms floor keeps square waves click-free |
 
-- **LFO 1 → Color Band:** at full depth it sweeps the full Lows ↔ Highs range around the Color Band setting, crossfading between neighbouring bands so the saturation focus glides instead of jumping. You only hear it when **Color** is above 0.
-- **LFO 2 → Wah:** adds to the Wah amount (±100 % at full depth). This is separate from Wah Rate, which is the wah's own rocking-foot sweep. With Wah at 0, a Unipolar LFO 2 fades the wah in and out.
+- **How modulation works:** like Ableton's mapping, it happens in knob space. At 100 % Depth the LFO swings the target across its whole knob range around wherever you set the knob, and stops at the ends. With Unipolar it only moves upward from the knob.
+- **Stepped controls glide where they can.** Sideband and Nuke crossfade, Color Band blends neighbouring bands, and Ratio slides between 2:1 → 4:1 → 8:1 → 20:1. Poles steps between 4 and 8. Low Cut, the on/off switch, flips at the halfway point and fades in and out over 10 ms.
+- **The knobs don't move.** Modulation is added on top of what you set, so turning the LFO OFF returns exactly to your sound.
+- **Both LFOs on one target add together.** Pointing one LFO at the other's Rate or Depth gives you modulated modulation.
+- You only hear some targets when their stage is on. For example, Color Band needs Color above 0, Ratio needs Comp, Wah Rate needs Wah and Low Cut Freq needs the low cut.
 - The waveform display shows the modulation as it's applied (Depth, Offset, Polarity), and the dot shows the live output.
-- The crystal-type presets leave both LFOs at their defaults (Depth 0).
+- The crystal-type presets leave both LFOs at their defaults (Target OFF, Depth 0).
 
 ### Crystal types (sidebar presets)
 Each preset starts from the defaults and changes a few controls. "edited" appears once you move a knob away from the preset's value.

@@ -32,7 +32,7 @@ private:
 class LfoLane : public juce::Component
 {
 public:
-    LfoLane(CrystalShiftProcessor&, int index, juce::String target, juce::Colour);
+    LfoLane(CrystalShiftProcessor&, int index, juce::Colour);
     void paint(juce::Graphics&) override;
     void resized() override;
     void tick(); // from the editor timer: live dot + Hz/Sync knob swap
@@ -49,11 +49,12 @@ private:
 
     CrystalShiftProcessor& proc;
     const int index;
-    const juce::String targetName;
     const juce::Colour colour;
     std::vector<std::unique_ptr<Knob>> knobs;
     Knob* rateKnob = nullptr;
     Knob* divKnob = nullptr;
+    Knob* targetKnob = nullptr;
+    int lastTarget = -1;
     juce::ComboBox wave, polarity;
     juce::TextButton syncButton { "SYNC" }, holdButton { "HOLD" }, retrigButton { "R" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> waveAtt, polAtt;

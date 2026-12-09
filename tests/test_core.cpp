@@ -155,6 +155,7 @@ int main()
                     l.wave = (int) (ud(rng) * 9); l.depth = ud(rng); l.offset = ud(rng) - 0.5; l.rateHz = 0.05 + 30 * ud(rng);
                     l.sync = ud(rng) > 0.5; l.syncIndex = (int) (ud(rng) * 15); l.jitter = ud(rng); l.smooth = ud(rng);
                     l.shape = 2 * ud(rng) - 1; l.steps = ud(rng) > 0.5 ? 2 + (int) (ud(rng) * 22) : 0; l.unipolar = ud(rng) > 0.5;
+                    l.target = (int) (ud(rng) * kNumModTargets);
                 }
                 p.driveDb = 30 * ud(rng);
                 e.setParams(p);
@@ -300,11 +301,61 @@ int main()
         check(w[0] == 0.5 && w[1] == 0.5 && w[2] == 0.0, "Color Band position crossfades neighbouring bands");
     }
 
+    std::printf("LFO targets: OFF is silent, every target changes the sound\n");
+    {
+        // A base patch where every control is audible: colour, comp, wah and low cut engaged.
+        auto render = [&](int lfoIdx, int tgt, double depth) {
+            Engine e; Params p;
+            p.colorAmount = 0.5; p.compAmount = 0.5; p.wahDepth = 0.5; p.lowCutOn = true; p.lowCutHz = 200;
+            p.spreadHz = 10; p.feedback = 0.3; p.driveDb = 6;
+            auto& l = p.lfo[(size_t) lfoIdx];
+            l.wave = (int) LfoWave::Square; l.rateHz = 3.0; l.depth = depth; l.target = tgt;
+            // the other LFO drives Detune, so its Rate/Depth are audible targets too
+            auto& o = p.lfo[(size_t) (1 - lfoIdx)];
+            o.wave = (int) LfoWave::Sine; o.rateHz = 2.0; o.depth = 0.3; o.target = (int) ModTarget::Detune;
+            e.setParams(p); e.prepare(fs, 2);
+            std::mt19937 rng(9); std::normal_distribution<float> nd(0.f, 0.2f);
+            const int n = 24000;
+            std::vector<float> L((size_t) n), R((size_t) n);
+            for (int i = 0; i < n; ++i) { L[(size_t) i] = nd(rng); R[(size_t) i] = nd(rng); }
+            float* io[2] = { L.data(), R.data() }; e.process(io, 2, n);
+            L.insert(L.end(), R.begin(), R.end());
+            return L;
+        };
+        auto diffDb = [&](const std::vector<float>& a, const std::vector<float>& b) {
+            double s = 0, r = 0;
+            for (size_t i = 0; i < a.size(); ++i) { const double d = a[i] - b[i]; s += d * d; r += (double) b[i] * b[i]; }
+            return s == 0 ? -999.0 : db(std::sqrt(s / r));
+        };
+        for (int lfo = 0; lfo < 2; ++lfo)
+        {
+            const auto ref = render(lfo, 0, 0.0);
+            const auto offFull = render(lfo, 0, 1.0);
+            double maxAbs = 0; for (size_t i = 0; i < ref.size(); ++i) maxAbs = std::max(maxAbs, (double) std::abs(ref[i] - offFull[i]));
+            check(maxAbs == 0.0, lfo == 0 ? "LFO 1 at OFF leaves the sound bit-identical" : "LFO 2 at OFF leaves the sound bit-identical");
+            int changed = 0; bool finite = true;
+            for (int t = 1; t < kNumModTargets; ++t)
+            {
+                const auto y = render(lfo, t, 0.8);
+                for (float v : y) finite = finite && std::isfinite(v) && std::abs(v) < 20.f;
+                const double d = diffDb(y, ref);
+                if (d > -40.0) ++changed;
+                else std::printf("    LFO %d -> %s: only %.1f dB difference\n", lfo + 1, modTargetName(t, lfo), d);
+            }
+            std::printf("    LFO %d: %d of %d targets audibly change the output\n", lfo + 1, changed, kNumModTargets - 1);
+            check(finite, "all targets stay finite and bounded");
+            check(changed == kNumModTargets - 1, "every target is wired up");
+        }
+        ModRange r { ModRange::SymSkew, -1000, 1000, 0.4 };
+        check(std::abs(r.fromNorm(r.toNorm(123.0)) - 123.0) < 1e-9 && std::abs(r.toNorm(0.0) - 0.5) < 1e-12, "knob-space mapping round-trips");
+    }
+
     std::printf("LFO 2 -> Wah: square LFO toggles the wah on a Wah=0 setting\n");
     {
         auto run = [&](bool lfoOn) {
             Engine e; Params p; p.wahDepth = 0.0;
             p.lfo[1].wave = (int) LfoWave::Square; p.lfo[1].rateHz = 1.0; p.lfo[1].depth = lfoOn ? 1.0 : 0.0; p.lfo[1].unipolar = true;
+            p.lfo[1].target = (int) ModTarget::Wah;
             e.setParams(p); e.prepare(fs, 1);
             std::mt19937 rng(3); std::normal_distribution<float> nd(0.f, 0.2f);
             std::vector<float> x((size_t) fs); for (auto& v : x) v = nd(rng);

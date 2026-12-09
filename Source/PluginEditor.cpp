@@ -143,8 +143,8 @@ void GemButton::paintButton(juce::Graphics& g, bool highlighted, bool down)
 }
 
 //==============================================================================
-LfoLane::LfoLane(CrystalShiftProcessor& p, int i, juce::String target, juce::Colour c)
-    : proc(p), index(i), targetName(std::move(target)), colour(c)
+LfoLane::LfoLane(CrystalShiftProcessor& p, int i, juce::Colour c)
+    : proc(p), index(i), colour(c)
 {
     auto& apvts = proc.apvts;
     wave.addItemList({ "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" }, 1);
@@ -170,6 +170,14 @@ LfoLane::LfoLane(CrystalShiftProcessor& p, int i, juce::String target, juce::Col
     retrigButton.onClick = [this] { proc.retriggerLfo(index); };
     syncAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, pid("sync"), syncButton);
     holdAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, pid("hold"), holdButton);
+
+    // TARGET: which control this LFO modulates. Stepped knob, OFF by default
+    // (double-click returns to OFF).
+    targetKnob = &knob(pid("target"), "TARGET", "");
+    targetKnob->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, true, 84, 14);
+    targetKnob->slider.setDoubleClickReturnValue(true, 0.0);
+    targetKnob->slider.setTooltip("Pick the control this LFO modulates. Double-click for OFF.");
+    targetKnob->label.setColour(juce::Label::textColourId, colour);
 
     rateKnob = &knob(pid("rate"), "RATE", "");
     divKnob = &knob(pid("div"), "RATE", "");
@@ -209,6 +217,13 @@ void LfoLane::tick()
     divKnob->slider.setVisible(sync);
     rateKnob->label.setVisible(! sync);
     divKnob->label.setVisible(sync);
+    const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
+    if (t != lastTarget)
+    {
+        lastTarget = t;
+        targetKnob->slider.setAlpha(t == 0 ? 0.6f : 1.0f);
+        repaint(titleArea);
+    }
     repaint(scopeArea);
 }
 
@@ -219,7 +234,9 @@ void LfoLane::paint(juce::Graphics& g)
 
     g.setColour(colour);
     g.setFont(juce::FontOptions(11.f, juce::Font::bold));
-    g.drawText("LFO " + juce::String(index + 1) + "  >  " + targetName, titleArea, juce::Justification::left);
+    const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
+    g.drawText("LFO " + juce::String(index + 1) + "  >  " + juce::String(ssb::modTargetName(t, index)).toUpperCase(),
+               titleArea, juce::Justification::left);
 
     // waveform as applied (depth / offset / polarity), plus the live output dot
     auto sc = scopeArea.toFloat();
@@ -248,17 +265,18 @@ void LfoLane::paint(juce::Graphics& g)
         const float x = sc.getX() + 4.f + (float) i, y = yOf(val);
         i == 0 ? path.startNewSubPath(x, y) : path.lineTo(x, y);
     }
-    g.setColour(colour.withAlpha(depth > 0.0 ? 0.9f : 0.35f));
+    g.setColour(colour.withAlpha(depth > 0.0 && t != 0 ? 0.9f : 0.35f));
     g.strokePath(path, juce::PathStrokeType(1.5f));
 
     const float dx = sc.getX() + 4.f + proc.lfoPhase(index) * (float) n, dy = yOf(proc.lfoValue(index));
     g.setColour(juce::Colours::white);
     g.fillEllipse(dx - 3.5f, dy - 3.5f, 7.f, 7.f);
-    if (depth <= 0.0 && std::abs(offset) < 1e-6)
+    const char* hint = t == 0 ? "pick a TARGET" : (depth <= 0.0 && std::abs(offset) < 1e-6 ? "turn up DEPTH" : nullptr);
+    if (hint != nullptr)
     {
         g.setColour(textDim);
         g.setFont(10.f);
-        g.drawText("turn up DEPTH", sc.reduced(4.f).toNearestInt(), juce::Justification::topRight);
+        g.drawText(hint, sc.reduced(4.f).toNearestInt(), juce::Justification::topRight);
     }
 }
 
@@ -280,23 +298,24 @@ void LfoLane::resized()
     retrigButton.setBounds(btns);
 
     r.removeFromLeft(10);
-    scopeArea = r.removeFromLeft(170).reduced(0, 2);
-    r.removeFromLeft(8);
+    scopeArea = r.removeFromLeft(140).reduced(0, 2);
+    r.removeFromLeft(6);
 
-    const int cw = r.getWidth() / 8;
     auto place = [&](Knob& k, juce::Rectangle<int> cell) {
         k.label.setBounds(cell.removeFromTop(13));
         k.slider.setBounds(cell);
     };
+    place(*targetKnob, r.removeFromLeft(86));
+    const int cw = r.getWidth() / 8;
     auto rateCell = r.removeFromLeft(cw);
     place(*rateKnob, rateCell);
     place(*divKnob, rateCell);
-    for (size_t k = 2; k < knobs.size(); ++k) place(*knobs[k], r.removeFromLeft(cw));
+    for (size_t k = 3; k < knobs.size(); ++k) place(*knobs[k], r.removeFromLeft(cw));
 }
 
 //==============================================================================
 CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcessorEditor(p), proc(p), view(p),
-      lfo1(p, 0, "COLOR BAND", teal), lfo2(p, 1, "WAH", juce::Colour(0xffff6fb5))
+      lfo1(p, 0, teal), lfo2(p, 1, juce::Colour(0xffff6fb5))
 {
     lnf.setColourScheme(juce::LookAndFeel_V4::getMidnightColourScheme());
     lnf.setColour(juce::Slider::rotarySliderFillColourId, amber);

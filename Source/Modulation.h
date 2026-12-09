@@ -34,6 +34,80 @@ struct LfoSettings
     double smooth = 0.0;    // 0..1
     bool unipolar = false;
     bool hold = false;
+    int target = 0;         // ModTarget: what this LFO modulates (0 = Off)
+};
+
+//==============================================================================
+// LFO destinations. Each LFO can modulate any control in the plugin. Modulation
+// works in knob space, like Ableton's mapping: at full Depth the LFO sweeps the
+// whole knob range around wherever the knob is set (then clamps at the ends).
+// The last two entries point at the *other* LFO's Rate and Depth.
+enum class ModTarget
+{
+    Off = 0, Detune, Spread, Bandwidth, IfShift, Poles, Ripple,
+    Sideband, Drive, Feedback, Color, ColorBand,
+    Comp, Ratio, Nuke, Wah, WahRate,
+    Mix, Output, LowCut, LowCutFreq,
+    OtherLfoRate, OtherLfoDepth,
+    Count
+};
+constexpr int kNumModTargets = (int) ModTarget::Count;
+
+// Display name for LFO `lfoIndex` (0 or 1); the cross-LFO entries name the other one.
+inline const char* modTargetName(int t, int lfoIndex)
+{
+    static constexpr const char* names[kNumModTargets] = {
+        "OFF", "Detune", "Spread", "Bandwidth", "IF Shift", "Poles", "Ripple",
+        "Sideband", "Drive", "Feedback", "Color", "Color Band",
+        "Comp", "Ratio", "Nuke", "Wah", "Wah Rate",
+        "Mix", "Output", "Low Cut", "Low Cut Freq",
+        "", ""
+    };
+    if (t == (int) ModTarget::OtherLfoRate) return lfoIndex == 0 ? "LFO 2 Rate" : "LFO 1 Rate";
+    if (t == (int) ModTarget::OtherLfoDepth) return lfoIndex == 0 ? "LFO 2 Depth" : "LFO 1 Depth";
+    return (t >= 0 && t < kNumModTargets) ? names[t] : "OFF";
+}
+
+// A control's knob mapping (mirrors the plugin's parameter ranges and skews), so
+// modulation can be added in knob space and mapped back to a value.
+struct ModRange
+{
+    enum Kind { Lin, Skew, SymSkew, Log };
+    Kind kind;
+    double lo, hi, skew = 1.0;
+
+    double toNorm(double v) const
+    {
+        v = std::clamp(v, lo, hi);
+        switch (kind)
+        {
+            case Log: return std::log(v / lo) / std::log(hi / lo);
+            case Skew: return std::pow((v - lo) / (hi - lo), skew);
+            case SymSkew:
+            {
+                const double d = 2.0 * (v - lo) / (hi - lo) - 1.0;
+                return 0.5 * (1.0 + std::copysign(std::pow(std::abs(d), skew), d));
+            }
+            default: return (v - lo) / (hi - lo);
+        }
+    }
+    double fromNorm(double p) const
+    {
+        p = std::clamp(p, 0.0, 1.0);
+        switch (kind)
+        {
+            case Log: return lo * std::pow(hi / lo, p);
+            case Skew: return lo + (hi - lo) * std::pow(p, 1.0 / skew);
+            case SymSkew:
+            {
+                const double d = 2.0 * p - 1.0;
+                return lo + (hi - lo) * 0.5 * (1.0 + std::copysign(std::pow(std::abs(d), 1.0 / skew), d));
+            }
+            default: return lo + (hi - lo) * p;
+        }
+    }
+    // base value moved by m (in knob-space units, -1..1 = full range)
+    double apply(double base, double m) const { return m == 0.0 ? base : fromNorm(toNorm(base) + m); }
 };
 
 class Lfo

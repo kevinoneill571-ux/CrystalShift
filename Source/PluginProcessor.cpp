@@ -61,7 +61,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "lowcut", 1 }, "Low Cut", false));
     l.add(std::make_unique<APF>(juce::ParameterID { "lowcutfreq", 1 }, "Low Cut Freq", Range(0.f, 1000.f, 0.1f, 0.45f), 0.f, hz()));
 
-    // Two LFOs, modelled on Ableton's LFO device. LFO 1 -> Color Band, LFO 2 -> Wah.
+    // Two LFOs, modelled on Ableton's LFO device. Each has a Target that picks the
+    // control it modulates; both start at OFF.
     const juce::StringArray waves { "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" };
     juce::StringArray divs;
     for (auto* n : ssb::kSyncNames) divs.add(n);
@@ -70,6 +71,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     {
         const juce::String id = "lfo" + juce::String(n), name = "LFO " + juce::String(n) + " ";
         auto pid = [&](const char* s) { return juce::ParameterID { id + s, 1 }; };
+        juce::StringArray targets;
+        for (int t = 0; t < ssb::kNumModTargets; ++t) targets.add(ssb::modTargetName(t, n - 1));
+        l.add(std::make_unique<juce::AudioParameterChoice>(pid("target"), name + "Target", targets, 0));
         l.add(std::make_unique<juce::AudioParameterChoice>(pid("wave"), name + "Waveform", waves, 0));
         l.add(std::make_unique<APF>(pid("shape"), name + "Shape", Range(-100.f, 100.f, 0.1f), 0.f, pct));
         l.add(std::make_unique<juce::AudioParameterInt>(pid("steps"), name + "Steps", 0, 24, 0,
@@ -138,6 +142,7 @@ ssb::Params CrystalShiftProcessor::readParams() const
         l.smooth = lv("smooth") / 100.0;
         l.unipolar = lv("polarity") > 0.5;
         l.hold = lv("hold") > 0.5;
+        l.target = (int) std::lround(lv("target"));
     }
     return p;
 }

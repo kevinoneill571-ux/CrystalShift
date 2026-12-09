@@ -228,7 +228,7 @@ struct Params
     int compRatio = 1;        // index into Compressor::kRatios (2, 4, 8, 20)
     double wahDepth = 0.0;    // 0..1 (0 = off)
     double wahRateHz = 1.5;   // rocking-foot LFO rate
-    std::array<LfoSettings, 2> lfo {}; // [0] -> Color Band, [1] -> Wah
+    std::array<LfoSettings, 2> lfo {}; // each has its own target (default Off)
     bool lowCutOn = false;
     double lowCutHz = 0.0;    // 0..1000
 };
@@ -329,6 +329,7 @@ public:
         comp.reset();
         wah.reset();
         for (auto& l : lfos) l.reset();
+        modOut = {};
         lowCut.reset(target.lowCutOn, target.lowCutHz);
     }
 
@@ -365,37 +366,69 @@ public:
             }
             tickSmoothers();
 
-            // LFOs (one per sample, shared by all channels)
+            // LFOs (one per sample, shared by all channels). Either one can
+            // modulate the other's Rate / Depth (using its previous output).
             const double ppqNow = hostPpq >= 0.0 ? hostPpq + i * hostBpm / 60.0 / fs : -1.0;
             for (int l = 0; l < 2; ++l)
+            {
                 if (retrigFlag[(size_t) l].exchange(false)) lfos[(size_t) l].retrigger();
-            const double mod1 = lfos[0].tick(target.lfo[0], hostBpm, ppqNow);
-            const double mod2 = lfos[1].tick(target.lfo[1], hostBpm, ppqNow);
-            colorBandWeights(cur.colorBandPos + 2.0 * mod1, cur.colorW.data());
-            const double wahAmt = std::clamp(cur.wahDepth + mod2, 0.0, 1.0);
+                LfoSettings s = target.lfo[(size_t) l];
+                const int other = 1 - l;
+                const double mr = target.lfo[(size_t) other].target == (int) ModTarget::OtherLfoRate ? modOut[(size_t) other] : 0.0;
+                const double md = target.lfo[(size_t) other].target == (int) ModTarget::OtherLfoDepth ? modOut[(size_t) other] : 0.0;
+                if (mr != 0.0)
+                {
+                    if (s.sync) s.syncIndex = std::clamp((int) std::lround(s.syncIndex + mr * (kNumSyncDivisions - 1)), 0, kNumSyncDivisions - 1);
+                    else s.rateHz = kRangeLfoRate.apply(s.rateHz, mr);
+                }
+                if (md != 0.0) s.depth = std::clamp(s.depth + md, 0.0, 1.0);
+                modOut[(size_t) l] = lfos[(size_t) l].tick(s, hostBpm, ppqNow);
+            }
 
-            const double g = std::pow(10.0, cur.driveDb / 20.0);
-            const bool driven = cur.driveDb > 0.01;
-            const double driveNorm = cur.driveDb / 30.0;
+            // Every control, with any LFO modulation added in knob space.
+            const double detuneHz  = modded(ModTarget::Detune, kRangeDetune, cur.detuneHz);
+            const double spreadHz  = modded(ModTarget::Spread, kRangeSpread, cur.spreadHz);
+            const double sideband  = modded(ModTarget::Sideband, kRangeUnit, cur.sideband);
+            const double driveDb   = modded(ModTarget::Drive, kRangeDrive, cur.driveDb);
+            const double feedback  = modded(ModTarget::Feedback, kRangeFeedback, cur.feedback);
+            const double colorAmt  = modded(ModTarget::Color, kRangeUnit, cur.colorAmount);
+            const double bandPos   = modded(ModTarget::ColorBand, kRangeBand, cur.colorBandPos);
+            const double compAmt   = modded(ModTarget::Comp, kRangeUnit, cur.compAmount);
+            const double ratioPos  = modded(ModTarget::Ratio, kRangeRatio, (double) std::clamp(target.compRatio, 0, 3));
+            const double nukeAmt   = modded(ModTarget::Nuke, kRangeUnit, cur.nuke);
+            const double wahAmt    = modded(ModTarget::Wah, kRangeUnit, cur.wahDepth);
+            const double wahRate   = modded(ModTarget::WahRate, kRangeWahRate, target.wahRateHz);
+            const double mixAmt    = modded(ModTarget::Mix, kRangeUnit, cur.mix);
+            const double outputDb  = modded(ModTarget::Output, kRangeOutput, cur.outputDb);
+            const bool lowCutOn    = modded(ModTarget::LowCut, kRangeUnit, target.lowCutOn ? 1.0 : 0.0) >= 0.5;
+            const double lowCutHz  = modded(ModTarget::LowCutFreq, kRangeLowCut, target.lowCutHz);
+            colorBandWeights(bandPos, cur.colorW.data());
+            // Ratio glides between the 2/4/8/20 steps when modulated (no gain jumps)
+            const int ri = std::min((int) ratioPos, 2);
+            const double ratio = Compressor::kRatios[ri] + (ratioPos - ri) * (Compressor::kRatios[ri + 1] - Compressor::kRatios[ri]);
+
+            const double g = std::pow(10.0, driveDb / 20.0);
+            const bool driven = driveDb > 0.01;
+            const double driveNorm = driveDb / 30.0;
             const double bias = 0.25 * driveNorm;               // diode mismatch -> even harmonics
             const double tb = std::tanh(bias);
             const double slope = g * (1.0 - tb * tb);
             const double makeup = std::sqrt(g);
             const double loK = 3.0 * driveNorm;                 // LO squaring under overdrive
             const double loNorm = loK > 1e-3 ? 1.0 / std::tanh(loK) : 1.0;
-            const double outGain = std::pow(10.0, cur.outputDb / 20.0);
+            const double outGain = std::pow(10.0, outputDb / 20.0);
             const double fCarrierL = des.loHz + des.hiHz;       // LSB: invert band onto itself
 
             for (int c = 0; c < numChannels; ++c)
             {
                 Channel& ch = chans[(size_t) c];
                 const double dry = io[c][i];
-                const double spread = numChannels > 1 ? (c == 0 ? -cur.spreadHz : cur.spreadHz) : 0.0;
-                const double fU = cur.detuneHz + spread;
-                const double fL = fCarrierL + cur.detuneHz + spread;
+                const double spread = numChannels > 1 ? (c == 0 ? -spreadHz : spreadHz) : 0.0;
+                const double fU = detuneHz + spread;
+                const double fL = fCarrierL + detuneHz + spread;
 
                 // 1. feedback + Hilbert
-                const double in = dry + cur.feedback * ch.fbPrev;
+                const double in = dry + feedback * ch.fbPrev;
                 cd w = ch.hil.process(in);
 
                 // 2. crystal ladder
@@ -430,7 +463,7 @@ public:
                 ch.phaseL = wrap(ch.phaseL + kTwoPi * fL / fs);
                 const double yU = lo(std::cos(ch.phaseU), loK, loNorm) * I - lo(std::sin(ch.phaseU), loK, loNorm) * Q;
                 const double yL = lo(std::cos(ch.phaseL), loK, loNorm) * I + lo(std::sin(ch.phaseL), loK, loNorm) * Q;
-                double wet = yU + cur.sideband * (yL - yU); // cur.sideband is smoothed 0..1
+                double wet = yU + sideband * (yL - yU); // sideband is smoothed 0..1
 
                 // 5. feedback tap (without makeup so loop gain stays <= |fb|),
                 //    soft-limited so the loop can never run away.
@@ -444,14 +477,14 @@ public:
 
             // 6. Color: band-focused analog saturation
             for (int c = 0; c < numChannels; ++c)
-                wetS[(size_t) c] = color.process(c, wetS[(size_t) c], cur.colorAmount, cur.colorW.data());
+                wetS[(size_t) c] = color.process(c, wetS[(size_t) c], colorAmt, cur.colorW.data());
 
             // 7. Compressor (stereo-linked); amount 0 = bypass
             {
                 double pk = 0.0;
                 for (int c = 0; c < numChannels; ++c) pk = std::max(pk, std::abs(wetS[(size_t) c]));
-                const double cg = comp.gainFor(pk, cur.compAmount, Compressor::kRatios[std::clamp(target.compRatio, 0, 3)]);
-                const double engage = std::min(1.0, cur.compAmount * 20.0);
+                const double cg = comp.gainFor(pk, compAmt, ratio);
+                const double engage = std::min(1.0, compAmt * 20.0);
                 if (engage > 1e-5)
                     for (int c = 0; c < numChannels; ++c) wetS[(size_t) c] *= 1.0 + engage * (cg - 1.0);
             }
@@ -460,7 +493,7 @@ public:
             {
                 double pk = 0.0;
                 for (int c = 0; c < numChannels; ++c) pk = std::max(pk, std::abs(wetS[(size_t) c]));
-                wah.tick(pk, target.wahRateHz);
+                wah.tick(pk, wahRate);
                 for (int c = 0; c < numChannels; ++c)
                 {
                     const double wv = wah.process(c, wetS[(size_t) c]);
@@ -472,19 +505,19 @@ public:
             double peak = 0.0;
             for (int c = 0; c < numChannels; ++c) peak = std::max(peak, std::abs(wetS[(size_t) c]));
             const double ng = nukeStage.gainFor(peak);
-            if (cur.nuke > 1e-4)
+            if (nukeAmt > 1e-4)
                 for (int c = 0; c < numChannels; ++c)
                 {
                     const double n = Nuke::saturate(wetS[(size_t) c] * ng);
-                    wetS[(size_t) c] += cur.nuke * (n - wetS[(size_t) c]);
+                    wetS[(size_t) c] += nukeAmt * (n - wetS[(size_t) c]);
                 }
 
             // 10. Output low cut: independent of everything above, applied last.
-            lowCut.tick(target.lowCutOn, target.lowCutHz);
+            lowCut.tick(lowCutOn, lowCutHz);
             for (int c = 0; c < numChannels; ++c)
             {
                 const double dry = dryS[(size_t) c];
-                const double out = (dry + cur.mix * (wetS[(size_t) c] - dry)) * outGain;
+                const double out = (dry + mixAmt * (wetS[(size_t) c] - dry)) * outGain;
                 io[c][i] = (float) lowCut.process(c, out);
             }
         }
@@ -562,37 +595,75 @@ private:
         sm(cur.colorBandPos, (double) target.colorBand);
     }
 
+    // Every kCoefInterval samples: glide the filter geometry towards its target,
+    // add any LFO modulation, and redesign only if the result changed.
     void updateGeometry()
     {
         const double tBw = std::log(target.bandwidthHz);
-        const bool moving = std::abs(tBw - cur.logBw) > 1e-5 || std::abs(target.ifShiftHz - cur.ifShiftHz) > 1e-3
-                            || std::abs(target.rippleDb - cur.rippleDb) > 1e-5 || target.poles != cur.poles;
-        if (! moving) return;
         cur.logBw += geomCoef * (tBw - cur.logBw);
         cur.ifShiftHz += geomCoef * (target.ifShiftHz - cur.ifShiftHz);
         cur.rippleDb += geomCoef * (target.rippleDb - cur.rippleDb);
-        if (target.poles != cur.poles)
-        {
+        if (std::abs(tBw - cur.logBw) < 1e-6) cur.logBw = tBw;
+        if (std::abs(target.ifShiftHz - cur.ifShiftHz) < 1e-4) cur.ifShiftHz = target.ifShiftHz;
+        if (std::abs(target.rippleDb - cur.rippleDb) < 1e-6) cur.rippleDb = target.rippleDb;
+        cur.poles = target.poles;
+
+        const FilterSpec s = modulatedSpec();
+        if (s.bandwidthHz == designed.bandwidthHz && s.ifShiftHz == designed.ifShiftHz
+            && s.rippleDb == designed.rippleDb && s.poles == designed.poles)
+            return;
+        if (s.poles > designed.poles)
             // newly added sections start from silence
             for (auto& ch : chans)
-                for (int k = cur.poles; k < kMaxPoles; ++k)
+                for (int k = designed.poles; k < kMaxPoles; ++k)
                 {
                     ch.xPrev[(size_t) k] = {}; ch.s1[(size_t) k] = {}; ch.uPrev[(size_t) k] = {}; ch.v1[(size_t) k] = {};
                 }
-            cur.poles = target.poles;
-        }
-        designNow();
+        designed = s;
+        des = designCrystalFilter(s, fs);
+    }
+
+    FilterSpec modulatedSpec() const
+    {
+        FilterSpec s;
+        s.bandwidthHz = modded(ModTarget::Bandwidth, kRangeBandwidth, std::exp(cur.logBw));
+        s.ifShiftHz = modded(ModTarget::IfShift, kRangeIfShift, cur.ifShiftHz);
+        s.rippleDb = modded(ModTarget::Ripple, kRangeRipple, cur.rippleDb);
+        s.poles = (int) std::lround(modded(ModTarget::Poles, kRangePoles, (double) cur.poles));
+        return s;
     }
 
     void designNow()
     {
-        FilterSpec s;
-        s.bandwidthHz = std::exp(cur.logBw);
-        s.ifShiftHz = cur.ifShiftHz;
-        s.poles = cur.poles;
-        s.rippleDb = cur.rippleDb;
-        des = designCrystalFilter(s, fs);
+        designed = modulatedSpec();
+        des = designCrystalFilter(designed, fs);
     }
+
+    // `base` moved by every LFO aimed at `t` (both may target the same control).
+    double modded(ModTarget t, const ModRange& range, double base) const
+    {
+        double m = 0.0;
+        for (size_t l = 0; l < 2; ++l)
+            if (target.lfo[l].target == (int) t) m += modOut[l];
+        return range.apply(base, m);
+    }
+
+    // Knob mappings of the modulatable controls (match PluginProcessor's ranges).
+    static constexpr ModRange kRangeUnit { ModRange::Lin, 0.0, 1.0 };
+    static constexpr ModRange kRangeDetune { ModRange::SymSkew, -1000.0, 1000.0, 0.4 };
+    static constexpr ModRange kRangeSpread { ModRange::Skew, 0.0, 50.0, 0.4 };
+    static constexpr ModRange kRangeBandwidth { ModRange::Log, 250.0, 20000.0 };
+    static constexpr ModRange kRangeIfShift { ModRange::Lin, -1000.0, 1000.0 };
+    static constexpr ModRange kRangePoles { ModRange::Lin, 4.0, 8.0 };
+    static constexpr ModRange kRangeRipple { ModRange::Lin, 0.0, 3.0 };
+    static constexpr ModRange kRangeDrive { ModRange::Lin, 0.0, 30.0 };
+    static constexpr ModRange kRangeFeedback { ModRange::Lin, -0.95, 0.95 };
+    static constexpr ModRange kRangeBand { ModRange::Lin, 0.0, 2.0 };
+    static constexpr ModRange kRangeRatio { ModRange::Lin, 0.0, 3.0 };
+    static constexpr ModRange kRangeWahRate { ModRange::Log, 0.1, 8.0 };
+    static constexpr ModRange kRangeOutput { ModRange::Lin, -24.0, 12.0 };
+    static constexpr ModRange kRangeLowCut { ModRange::Skew, 0.0, 1000.0, 0.45 };
+    static constexpr ModRange kRangeLfoRate { ModRange::Log, 0.01, 40.0 };
 
     double fs = 48000.0;
     double smoothCoef = 0.001, geomCoef = 0.01;
@@ -607,6 +678,8 @@ private:
     AutoWah wah;
     LowCut lowCut;
     std::array<Lfo, 2> lfos;
+    std::array<double, 2> modOut {};
+    FilterSpec designed {};
     std::array<std::atomic<bool>, 2> retrigFlag {};
     std::array<std::atomic<float>, 2> uiPhase {}, uiValue {};
     double hostBpm = 120.0, hostPpq = -1.0;

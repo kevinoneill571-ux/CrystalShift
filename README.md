@@ -101,3 +101,8 @@ The build copies the plugins to `~/Library/Audio/Plug-Ins/{Components,VST3}`. To
 ## Known limits
 * The mixer saturation is not oversampled, so high Drive with high Detune will alias a little.
 * Below ~20 Hz at 44.1/48 kHz (~40 Hz at 96 kHz) the Hilbert quadrature degrades. This only matters in the widest Bandwidth settings.
+
+## License
+CrystalShift's own source code is released under the [MIT License](LICENSE): use it, change it, ship it, sell it. Just keep the copyright notice.
+
+The plugin is built with [JUCE](https://juce.com), which has its own license. JUCE isn't in this repository; CMake downloads it at build time. If you **distribute built plugins**, you need to follow JUCE's terms: either release them under the AGPLv3 or hold a JUCE commercial license. The DSP core (`Source/SSBCore.h`, `ToneStages.h`, `Modulation.h`) doesn't depend on JUCE, so you can reuse it anywhere under MIT alone.

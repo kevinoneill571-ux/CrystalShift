@@ -61,6 +61,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "lowcut", 1 }, "Low Cut", false));
     l.add(std::make_unique<APF>(juce::ParameterID { "lowcutfreq", 1 }, "Low Cut Freq", Range(0.f, 1000.f, 0.1f, 0.45f), 0.f, hz()));
 
+    // Output hi cut: after the low cut. Off by default; the knob starts fully up at 20 kHz.
+    l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "hicut", 1 }, "Hi Cut", false));
+    l.add(std::make_unique<APF>(juce::ParameterID { "hicutfreq", 1 }, "Hi Cut Freq", logRange(500.f, 20000.f), 20000.f, hz()));
+
     // Two LFOs, modelled on Ableton's LFO device. Each has a Target that picks the
     // control it modulates; both start at OFF.
     const juce::StringArray waves { "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" };
@@ -124,6 +128,8 @@ ssb::Params CrystalShiftProcessor::readParams() const
     p.wahRateHz = v("wahrate");
     p.lowCutOn = v("lowcut") > 0.5;
     p.lowCutHz = v("lowcutfreq");
+    p.hiCutOn = v("hicut") > 0.5;
+    p.hiCutHz = v("hicutfreq");
     for (int n = 0; n < 2; ++n)
     {
         const juce::String id = "lfo" + juce::String(n + 1);

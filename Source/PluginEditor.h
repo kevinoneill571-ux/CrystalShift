@@ -108,6 +108,12 @@ private:
     juce::Slider lowCutKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lowCutBtnAtt;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> lowCutKnobAtt;
+    juce::TextButton hiCutButton { "OFF" };
+    juce::Slider hiCutKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> hiCutBtnAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> hiCutKnobAtt;
+    int hiCutTitleY = 0;
+    juce::Line<float> cutDivider;
     void updateLowCutLook();
     ssb::Params lastParams {};
 

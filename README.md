@@ -37,18 +37,25 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Mix, Output | | |
 
 ### Low cut (right-hand panel)
-An output high-pass that is completely separate from everything else. It's the very last thing in the chain, after Mix and Output.
+An output high-pass that is completely separate from everything else. It comes after Mix and Output, followed only by the hi cut.
 - **Off by default.** The ON/OFF button engages it at the knob's current setting, which starts at 0 Hz, where it's exactly transparent.
 - **The big knob** sweeps it from 0 Hz to 1 kHz (24 dB/oct Butterworth: −3 dB at the set frequency). Double-click to return to 0 Hz.
 - **Turning it off** only bypasses the filter. Every other control, and the knob position, stays as you left it. Switching crossfades over about 10 ms, so it never clicks.
 - **Presets:** only **Amethyst** switches it on, at 800 Hz, just above the bottom of its shifted band (about 636 Hz). Every other preset sets it off.
+
+### Hi cut (right-hand panel, below the low cut)
+An output low-pass, the mirror of the low cut and the very last thing in the chain.
+- **Off by default, on every preset.** The ON/OFF button engages it at the knob's current setting, which starts fully up at 20 kHz, where it's exactly transparent (the cut fades in between 20 and 16 kHz).
+- **The big knob** sweeps it from 20 kHz down to 500 Hz (24 dB/oct Butterworth: −3 dB at the set frequency). Double-click to return to 20 kHz.
+- **Turning it off** only bypasses the filter, with the same 10 ms crossfade as the low cut.
+- **Output filters graph:** between the two knobs, one curve shows the low cut and hi cut together.
 
 ### LFOs
 Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **Target** knob that picks the control it modulates. Both start at **OFF**.
 
 | Control | What it does |
 |---|---|
-| Target | the control this LFO modulates: OFF, Detune, Spread, Bandwidth, IF Shift, Poles, Ripple, Sideband, Drive, Feedback, Color, Color Band, Comp, Ratio, Nuke, Wah, Wah Rate, Mix, Output, Low Cut, Low Cut Freq, or the other LFO's Rate or Depth. Double-click for OFF. The lane title shows the current target |
+| Target | the control this LFO modulates: OFF, Detune, Spread, Bandwidth, IF Shift, Poles, Ripple, Sideband, Drive, Feedback, Color, Color Band, Comp, Ratio, Nuke, Wah, Wah Rate, Mix, Output, Low Cut, Low Cut Freq, the other LFO's Rate or Depth, Hi Cut or Hi Cut Freq. Double-click for OFF. The lane title shows the current target |
 | Waveform | Sine, Up, Down, Triangle, Square, Random (sample & hold), Bin (random ±1), Stray (smooth random), Glider (holds, then glides to the next random value) |
 | Bipolar / Unipolar | moves the target both ways around its knob value, or upward only |
 | Sync | Rate in Hz (0.01–40) or tempo-synced (8 bars … 1/32, with dotted and triplet values). While the host plays, synced LFOs lock to the song position |
@@ -63,10 +70,10 @@ Two modulators along the bottom of the window, modelled on Ableton Live's LFO de
 | Smooth | slews sharp edges (up to half a cycle); a 2 ms floor keeps square waves click-free |
 
 - **How modulation works:** like Ableton's mapping, it happens in knob space. At 100 % Depth the LFO swings the target across its whole knob range around wherever you set the knob, and stops at the ends. With Unipolar it only moves upward from the knob.
-- **Stepped controls glide where they can.** Sideband and Nuke crossfade, Color Band blends neighbouring bands, and Ratio slides between 2:1 → 4:1 → 8:1 → 20:1. Poles steps between 4 and 8. Low Cut, the on/off switch, flips at the halfway point and fades in and out over 10 ms.
+- **Stepped controls glide where they can.** Sideband and Nuke crossfade, Color Band blends neighbouring bands, and Ratio slides between 2:1 → 4:1 → 8:1 → 20:1. Poles steps between 4 and 8. Low Cut and Hi Cut, the on/off switches, flip at the halfway point and fades in and out over 10 ms.
 - **The knobs don't move.** Modulation is added on top of what you set, so turning the LFO OFF returns exactly to your sound.
 - **Both LFOs on one target add together.** Pointing one LFO at the other's Rate or Depth gives you modulated modulation.
-- You only hear some targets when their stage is on. For example, Color Band needs Color above 0, Ratio needs Comp, Wah Rate needs Wah and Low Cut Freq needs the low cut.
+- You only hear some targets when their stage is on. For example, Color Band needs Color above 0, Ratio needs Comp, Wah Rate needs Wah, Low Cut Freq needs the low cut and Hi Cut Freq needs the hi cut.
 - The waveform display shows the modulation as it's applied (Depth, Offset, Polarity), and the dot shows the live output.
 - The crystal-type presets leave both LFOs at their defaults (Target OFF, Depth 0).
 
@@ -90,7 +97,7 @@ The filter numbers come from the real crystals:
 
 Sources for the colours: amethyst's iron band at 545 nm ([Sci. Reports 2020](https://www.nature.com/articles/s41598-020-71786-1.pdf), [GIA](https://www.gia.edu/articles/spring-2015-gemnews-amethyst-morocco-update)); smoky quartz's aluminium centre absorbing blue around 430 nm ([Mineralogical Magazine](https://rruff.info/doclib/MinMag/Volume_41/41-319-301.pdf)); almandine garnet's iron bands at 504, 520 and 573 nm ([Almandine](https://en.wikipedia.org/wiki/Almandine)); hematite's red window near 750 nm ([Clays and Clay Minerals](https://www.cambridge.org/core/journals/clays-and-clay-minerals/article/visible-diffuse-reflectance-spectrum-in-relation-to-the-color-and-crystal-properties-of-hematite/A3612620C82A7BBE41D2F429A5316398)). Where each window's centre sits, and the 38-octave transposition, are my choices: picked so the shifts land in a musical range.
 
-Wet-path order: Color → Comp → Wah → Nuke, then Mix → Output → Low cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
+Wet-path order: Color → Comp → Wah → Nuke, then Mix → Output → Low cut → Hi cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
 
 ### Nuke
 Pressing every ratio button on an 1176 shifts the FET bias. This mode copies the results:

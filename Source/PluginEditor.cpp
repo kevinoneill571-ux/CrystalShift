@@ -8,6 +8,7 @@ const juce::Colour bg { 0xff15181c }, panel { 0xff1d2127 }, amber { 0xffffb347 }
 constexpr int kSidebarWidth = 210;
 constexpr int kLowCutWidth = 180;
 const juce::Colour lowCutColour { 0xff6ec6ff };
+const juce::Colour hiCutColour { 0xffffa36e };
 } // namespace
 
 void ResponseView::paint(juce::Graphics& g)
@@ -383,6 +384,23 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     lowCutKnob.setDoubleClickReturnValue(true, 0.0);
     addAndMakeVisible(lowCutKnob);
     lowCutKnobAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "lowcutfreq", lowCutKnob);
+
+    // Hi cut: same layout as the low cut, directly below it.
+    hiCutButton.setClickingTogglesState(true);
+    hiCutButton.setColour(juce::TextButton::buttonColourId, panel.brighter(0.05f));
+    hiCutButton.setColour(juce::TextButton::buttonOnColourId, hiCutColour);
+    hiCutButton.setColour(juce::TextButton::textColourOffId, textDim);
+    hiCutButton.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    hiCutButton.setTooltip("Output hi cut on/off. Off bypasses it; the knob keeps its setting.");
+    hiCutButton.onStateChange = [this] { updateLowCutLook(); };
+    addAndMakeVisible(hiCutButton);
+    hiCutBtnAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, "hicut", hiCutButton);
+    hiCutKnob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 100, 20);
+    hiCutKnob.setColour(juce::Slider::rotarySliderFillColourId, hiCutColour);
+    hiCutKnob.setColour(juce::Slider::thumbColourId, hiCutColour);
+    hiCutKnob.setDoubleClickReturnValue(true, 20000.0);
+    addAndMakeVisible(hiCutKnob);
+    hiCutKnobAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(proc.apvts, "hicutfreq", hiCutKnob);
     updateLowCutLook();
 
     refreshSidebar();
@@ -433,6 +451,9 @@ void CrystalShiftEditor::updateLowCutLook()
     const bool on = lowCutButton.getToggleState();
     lowCutButton.setButtonText(on ? "ON" : "OFF");
     lowCutKnob.setAlpha(on ? 1.0f : 0.45f);
+    const bool hon = hiCutButton.getToggleState();
+    hiCutButton.setButtonText(hon ? "ON" : "OFF");
+    hiCutKnob.setAlpha(hon ? 1.0f : 0.45f);
     repaint(lowCutGraph);
 }
 
@@ -491,28 +512,43 @@ void CrystalShiftEditor::paint(juce::Graphics& g)
     g.setFont(juce::FontOptions(11.f, juce::Font::bold));
     g.drawText("LOW CUT", lowCutArea.getX() + 16, 14, lowCutArea.getWidth() - 32, 20, juce::Justification::left);
     g.setFont(juce::FontOptions(10.f));
-    g.drawText("output, last in chain", lowCutArea.getX() + 16, 30, lowCutArea.getWidth() - 32, 14, juce::Justification::left);
-    g.drawText("24 dB/oct  |  0 Hz - 1 kHz", lowCutKnob.getBounds().translated(0, lowCutKnob.getHeight() + 4).withHeight(14),
+    g.drawText("output, before the hi cut", lowCutArea.getX() + 16, 30, lowCutArea.getWidth() - 32, 14, juce::Justification::left);
+    g.drawText("24 dB/oct  |  0 Hz - 1 kHz", lowCutKnob.getBounds().translated(0, lowCutKnob.getHeight() + 2).withHeight(14),
                juce::Justification::centred);
 
-    {   // response of the low cut, 20 Hz .. 20 kHz
+    g.setColour(grid.brighter(0.25f));
+    g.drawLine(cutDivider, 1.0f);
+    g.setColour(textDim);
+    g.setFont(juce::FontOptions(11.f, juce::Font::bold));
+    g.drawText("HI CUT", lowCutArea.getX() + 16, hiCutTitleY, lowCutArea.getWidth() - 32, 20, juce::Justification::left);
+    g.setFont(juce::FontOptions(10.f));
+    g.drawText("output, last in chain", lowCutArea.getX() + 16, hiCutTitleY + 16, lowCutArea.getWidth() - 32, 14, juce::Justification::left);
+    g.drawText("24 dB/oct  |  20 kHz - 500 Hz", hiCutKnob.getBounds().translated(0, hiCutKnob.getHeight() + 2).withHeight(14),
+               juce::Justification::centred);
+
+    {   // combined response of the low cut and hi cut, 20 Hz .. 20 kHz
         const auto gr = lowCutGraph.toFloat();
         g.setColour(panel);
         g.fillRoundedRectangle(gr, 4.f);
-        const bool on = lowCutButton.getToggleState();
-        const double fc = lowCutKnob.getValue();
+        const bool on = lowCutButton.getToggleState(), hon = hiCutButton.getToggleState();
+        const double fc = lowCutKnob.getValue(), fh = hiCutKnob.getValue();
+        const double hiAmt = std::clamp(std::log(20000.0 / std::max(fh, 1.0)) / std::log(1.25), 0.0, 1.0);
         juce::Path path;
         const int n = (int) gr.getWidth() - 8;
         for (int i = 0; i <= n; ++i)
         {
             const double f = 20.0 * std::pow(1000.0, (double) i / n);
-            const double mag = (on && fc > 0.0) ? 1.0 / std::sqrt(1.0 + std::pow(fc / f, 8.0)) : 1.0;
+            double mag = (on && fc > 0.0) ? 1.0 / std::sqrt(1.0 + std::pow(fc / f, 8.0)) : 1.0;
+            if (hon) mag *= 1.0 + hiAmt * (1.0 / std::sqrt(1.0 + std::pow(f / fh, 8.0)) - 1.0);
             const double dbv = std::max(-48.0, 20.0 * std::log10(std::max(mag, 1e-9)));
             const float x = gr.getX() + 4.f + (float) i, y = gr.getY() + 6.f + (float) (-dbv / 48.0) * (gr.getHeight() - 12.f);
             i == 0 ? path.startNewSubPath(x, y) : path.lineTo(x, y);
         }
-        g.setColour(on ? lowCutColour : textDim.withAlpha(0.5f));
+        g.setColour(on && hon ? juce::Colours::white.withAlpha(0.85f) : on ? lowCutColour : hon ? hiCutColour : textDim.withAlpha(0.5f));
         g.strokePath(path, juce::PathStrokeType(1.6f));
+        g.setColour(textDim);
+        g.setFont(9.f);
+        g.drawText("OUTPUT FILTERS", gr.reduced(4.f).toNearestInt(), juce::Justification::centredTop);
         g.setColour(textDim);
         g.setFont(9.f);
         g.drawText("20", gr.reduced(4.f).toNearestInt(), juce::Justification::bottomLeft);
@@ -544,11 +580,20 @@ void CrystalShiftEditor::resized()
     lowCutArea = all.removeFromRight(kLowCutWidth);
     {
         auto lc = lowCutArea.reduced(16, 0).withTrimmedTop(54);
-        lowCutButton.setBounds(lc.removeFromTop(40));
+        lowCutButton.setBounds(lc.removeFromTop(36));
+        lc.removeFromTop(12);
+        lowCutKnob.setBounds(lc.removeFromTop(150));
         lc.removeFromTop(24);
-        lowCutKnob.setBounds(lc.removeFromTop(176));
-        lc.removeFromTop(30);
+        // shared output-filter graph, between the low cut and hi cut knobs
         lowCutGraph = lc.removeFromTop(90);
+        lc.removeFromTop(14);
+        cutDivider = juce::Line<float>((float) lowCutArea.getX() + 12.f, (float) lc.getY(), (float) lowCutArea.getRight() - 12.f, (float) lc.getY());
+        lc.removeFromTop(12);
+        hiCutTitleY = lc.getY();
+        lc.removeFromTop(40);
+        hiCutButton.setBounds(lc.removeFromTop(36));
+        lc.removeFromTop(12);
+        hiCutKnob.setBounds(lc.removeFromTop(150));
     }
 
     auto side = sidebarArea.reduced(10, 0).withTrimmedTop(40).withTrimmedBottom(10);

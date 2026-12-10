@@ -231,6 +231,8 @@ struct Params
     std::array<LfoSettings, 2> lfo {}; // each has its own target (default Off)
     bool lowCutOn = false;
     double lowCutHz = 0.0;    // 0..1000
+    bool hiCutOn = false;
+    double hiCutHz = 20000.0; // 500..20000 (20 kHz = no cut)
 };
 
 //==============================================================================
@@ -305,6 +307,7 @@ public:
         comp.prepare(fs);
         wah.prepare(fs, (int) chans.size());
         lowCut.prepare(fs, (int) chans.size());
+        hiCut.prepare(fs, (int) chans.size());
         lfos[0].prepare(fs, 0x1234567u);
         lfos[1].prepare(fs, 0x7654321u);
         snapToTargets();
@@ -331,6 +334,7 @@ public:
         for (auto& l : lfos) l.reset();
         modOut = {};
         lowCut.reset(target.lowCutOn, target.lowCutHz);
+        hiCut.reset(target.hiCutOn, target.hiCutHz);
     }
 
     // Host transport, once per block. ppqAtStart < 0 when stopped / unknown.
@@ -402,6 +406,8 @@ public:
             const double outputDb  = modded(ModTarget::Output, kRangeOutput, cur.outputDb);
             const bool lowCutOn    = modded(ModTarget::LowCut, kRangeUnit, target.lowCutOn ? 1.0 : 0.0) >= 0.5;
             const double lowCutHz  = modded(ModTarget::LowCutFreq, kRangeLowCut, target.lowCutHz);
+            const bool hiCutOn     = modded(ModTarget::HiCut, kRangeUnit, target.hiCutOn ? 1.0 : 0.0) >= 0.5;
+            const double hiCutHz   = modded(ModTarget::HiCutFreq, kRangeHiCut, target.hiCutHz);
             colorBandWeights(bandPos, cur.colorW.data());
             // Ratio glides between the 2/4/8/20 steps when modulated (no gain jumps)
             const int ri = std::min((int) ratioPos, 2);
@@ -514,11 +520,12 @@ public:
 
             // 10. Output low cut: independent of everything above, applied last.
             lowCut.tick(lowCutOn, lowCutHz);
+            hiCut.tick(hiCutOn, hiCutHz);
             for (int c = 0; c < numChannels; ++c)
             {
                 const double dry = dryS[(size_t) c];
                 const double out = (dry + mixAmt * (wetS[(size_t) c] - dry)) * outGain;
-                io[c][i] = (float) lowCut.process(c, out);
+                io[c][i] = (float) hiCut.process(c, lowCut.process(c, out));
             }
         }
         for (size_t l = 0; l < 2; ++l)
@@ -663,6 +670,7 @@ private:
     static constexpr ModRange kRangeWahRate { ModRange::Log, 0.1, 8.0 };
     static constexpr ModRange kRangeOutput { ModRange::Lin, -24.0, 12.0 };
     static constexpr ModRange kRangeLowCut { ModRange::Skew, 0.0, 1000.0, 0.45 };
+    static constexpr ModRange kRangeHiCut { ModRange::Log, 500.0, 20000.0 };
     static constexpr ModRange kRangeLfoRate { ModRange::Log, 0.01, 40.0 };
 
     double fs = 48000.0;
@@ -677,6 +685,7 @@ private:
     Compressor comp;
     AutoWah wah;
     LowCut lowCut;
+    HighCut hiCut;
     std::array<Lfo, 2> lfos;
     std::array<double, 2> modOut {};
     FilterSpec designed {};

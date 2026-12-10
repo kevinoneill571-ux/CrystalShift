@@ -150,6 +150,7 @@ int main()
                 p.compAmount = ud(rng); p.compRatio = (int) (ud(rng) * 4);
                 p.wahDepth = ud(rng); p.wahRateHz = 0.1 + 8 * ud(rng);
                 p.lowCutOn = ud(rng) > 0.5; p.lowCutHz = 1000 * ud(rng);
+                p.hiCutOn = ud(rng) > 0.5; p.hiCutHz = 500 * std::pow(40.0, ud(rng));
                 for (auto& l : p.lfo)
                 {
                     l.wave = (int) (ud(rng) * 9); l.depth = ud(rng); l.offset = ud(rng) - 0.5; l.rateHz = 0.05 + 30 * ud(rng);
@@ -307,6 +308,7 @@ int main()
         auto render = [&](int lfoIdx, int tgt, double depth) {
             Engine e; Params p;
             p.colorAmount = 0.5; p.compAmount = 0.5; p.wahDepth = 0.5; p.lowCutOn = true; p.lowCutHz = 200;
+            p.hiCutOn = true; p.hiCutHz = 2500;
             p.spreadHz = 10; p.feedback = 0.3; p.driveDb = 6;
             auto& l = p.lfo[(size_t) lfoIdx];
             l.wave = (int) LfoWave::Square; l.rateHz = 3.0; l.depth = depth; l.target = tgt;
@@ -367,6 +369,45 @@ int main()
         const double first = diff(2400, 23000), second = diff(26000, 47000);
         std::printf("    difference vs no LFO: first half %.1f dB, second half %.1f dB\n", first, second);
         check(first > -10.0 && second < -60.0, "wah engaged on the high half of the cycle only");
+    }
+
+    std::printf("Output hi cut (24 dB/oct, after the low cut)\n");
+    {
+        auto render = [&](bool on, double hz, double f, int n = 48000) {
+            Engine e; Params p; p.mix = 0.0; // dry path only
+            p.hiCutOn = on; p.hiCutHz = hz;
+            e.setParams(p); e.prepare(fs, 1);
+            std::vector<float> x((size_t) n);
+            for (int i = 0; i < n; ++i) x[(size_t) i] = (float) (0.5 * std::sin(kTwoPi * f * i / fs));
+            float* io[1] = { x.data() }; e.process(io, 1, n);
+            return toneAmp(x, f, fs, n / 2) / 0.5;
+        };
+        const double off10k = render(false, 1000, 10000), top10k = render(true, 20000, 10000), top15k = render(true, 20000, 15000);
+        const double c100 = render(true, 1000, 100), c1k = render(true, 1000, 1000), c2k = render(true, 1000, 2000), c4k = render(true, 1000, 4000);
+        std::printf("    off: 10 kHz %.2f dB | on, knob fully up: 10 kHz %.2f dB, 15 kHz %.2f dB\n", db(off10k), db(top10k), db(top15k));
+        std::printf("    on @1 kHz: 100 Hz %.2f, 1 kHz %.1f, 2 kHz %.1f, 4 kHz %.1f dB\n", db(c100), db(c1k), db(c2k), db(c4k));
+        check(std::abs(db(off10k)) < 0.01 && std::abs(db(top10k)) < 0.01 && std::abs(db(top15k)) < 0.01, "off, and on with the knob fully up, are transparent");
+        check(std::abs(db(c100)) < 0.1 && std::abs(db(c1k) + 3.0) < 0.3 && db(c2k) < -22.0 && db(c4k) < -46.0, "1 kHz setting: -3 dB at 1 kHz, 24 dB/oct above");
+
+        // toggling: on -> off returns exactly to the unfiltered signal
+        Engine e; Params p; p.hiCutOn = true; p.hiCutHz = 1500; p.detuneHz = 40; p.colorAmount = 0.5;
+        e.setParams(p); e.prepare(fs, 1);
+        Engine ref; Params pr = p; pr.hiCutOn = false; ref.setParams(pr); ref.prepare(fs, 1);
+        std::mt19937 rng(9); std::normal_distribution<float> nd(0.f, 0.2f);
+        std::vector<float> x(48000), y(48000);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = y[i] = nd(rng);
+        float* a[1] = { x.data() }; float* b[1] = { y.data() };
+        e.process(a, 1, 24000); ref.process(b, 1, 24000);
+        p.hiCutOn = false; e.setParams(p);
+        float* a2[1] = { x.data() + 24000 }; float* b2[1] = { y.data() + 24000 };
+        e.process(a2, 1, 24000); ref.process(b2, 1, 24000);
+        double maxd = 0; for (size_t i = 36000; i < x.size(); ++i) maxd = std::max(maxd, (double) std::abs(x[i] - y[i]));
+        check(maxd == 0.0, "switching the hi cut off returns the exact un-cut sound");
+
+        bool presetsOff = true;
+        for (const auto& pr2 : crystalPresets())
+            for (auto& [k, v] : pr2.values) if (std::string(k) == "hicut" && v > 0.5f) presetsOff = false;
+        check(presetsOff, "every crystal preset leaves the hi cut off");
     }
 
     std::printf("Output low cut (24 dB/oct, end of chain)\n");

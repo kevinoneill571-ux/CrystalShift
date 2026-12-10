@@ -49,6 +49,7 @@ enum class ModTarget
     Comp, Ratio, Nuke, Wah, WahRate,
     Mix, Output, LowCut, LowCutFreq,
     OtherLfoRate, OtherLfoDepth,
+    HiCut, HiCutFreq,   // added later: kept at the end so saved sessions keep their targets
     Count
 };
 constexpr int kNumModTargets = (int) ModTarget::Count;
@@ -61,7 +62,8 @@ inline const char* modTargetName(int t, int lfoIndex)
         "Sideband", "Drive", "Feedback", "Color", "Color Band",
         "Comp", "Ratio", "Nuke", "Wah", "Wah Rate",
         "Mix", "Output", "Low Cut", "Low Cut Freq",
-        "", ""
+        "", "",
+        "Hi Cut", "Hi Cut Freq"
     };
     if (t == (int) ModTarget::OtherLfoRate) return lfoIndex == 0 ? "LFO 2 Rate" : "LFO 1 Rate";
     if (t == (int) ModTarget::OtherLfoDepth) return lfoIndex == 0 ? "LFO 2 Depth" : "LFO 1 Depth";

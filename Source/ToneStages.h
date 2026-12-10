@@ -242,4 +242,62 @@ private:
     std::vector<State> st;
 };
 
+//==============================================================================
+// Output hi cut: 24 dB/oct Butterworth low-pass (two SVFs), last in the chain,
+// after the low cut. Off by default. Range 500 Hz .. 20 kHz; at the top of the
+// knob it is fully transparent (the effect fades in over 20 -> 16 kHz), so
+// switching it on with the knob all the way up changes nothing.
+class HighCut
+{
+public:
+    static constexpr double kMaxHz = 20000.0;
+
+    void prepare(double sampleRate, int numChannels)
+    {
+        fs = sampleRate;
+        freqSmooth = 1.0 - std::exp(-1.0 / (0.020 * fs));
+        fadeCoef = 1.0 - std::exp(-1.0 / (0.010 * fs));
+        st.assign((size_t) std::max(1, numChannels), State {});
+    }
+
+    void reset(bool on, double hz)
+    {
+        for (auto& s : st) { s.a.reset(); s.b.reset(); }
+        enable = on ? 1.0 : 0.0;
+        freq = hz;
+        updateCoef();
+    }
+
+    void tick(bool on, double hz)
+    {
+        if (on && enable < 1e-6)
+            for (auto& s : st) { s.a.reset(); s.b.reset(); }
+        enable += fadeCoef * ((on ? 1.0 : 0.0) - enable);
+        freq += freqSmooth * (hz - freq);
+        updateCoef();
+    }
+
+    double process(int c, double x)
+    {
+        if (enable < 1e-6) return x;
+        State& s = st[(size_t) c];
+        const double y = s.b.tick(s.a.tick(x, g, k1).lp, g, k2).lp;
+        const double amt = enable * std::clamp(std::log(kMaxHz / std::max(freq, 1.0)) / std::log(1.25), 0.0, 1.0);
+        return x + amt * (y - x);
+    }
+
+private:
+    void updateCoef()
+    {
+        const double f = std::clamp(freq, 10.0, 0.45 * fs);
+        g = std::tan(3.14159265358979 * f / fs);
+    }
+
+    struct State { SVF a, b; };
+    static constexpr double k1 = 1.8477590650225735;
+    static constexpr double k2 = 0.7653668647301796;
+    double fs = 48000.0, freqSmooth = 0.001, fadeCoef = 0.002, enable = 0.0, freq = kMaxHz, g = 0.0;
+    std::vector<State> st;
+};
+
 } // namespace ssb

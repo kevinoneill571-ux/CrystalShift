@@ -403,7 +403,44 @@ int main()
         check(maxd < 1e-6, "switching off returns to the exact un-cut sound (other settings untouched)");
     }
 
-    std::printf("Presets: low cut only on Amethyst (420 Hz)\n");
+    std::printf("Presets: shift from colour, no folding, any Poles setting works\n");
+    {
+        const double c = 299792458.0, ref = c / 529.2e-9, oct = std::pow(2.0, 38);
+        const std::pair<const char*, double> colour[] = { { "Amethyst", 425 }, { "Smokey", 590 }, { "Garnet", 650 }, { "Petrified Wood", 750 } };
+        bool shiftsOk = true, foldOk = true, finiteOk = true, presetSetsPoles = false;
+        for (const auto& pr : crystalPresets())
+        {
+            auto get = [&](const char* id, double def) { for (auto& [k, v] : pr.values) if (std::string(k) == id) return (double) v; return def; };
+            const double det = get("detune", 0), bw = get("bandwidth", 2400), ifs = get("ifshift", 0);
+            for (auto& [n, nm] : colour)
+                if (std::string(n) == pr.name && std::abs(det - (c / (nm * 1e-9) - ref) / oct) > 1.0) shiftsOk = false;
+            double lo, hi, ce; passbandFor(bw, ifs, fs, lo, hi, ce);
+            std::printf("    %-15s shift %+5.0f Hz, %.1f dB ripple, out band %4.0f - %4.0f Hz\n",
+                        pr.name, det, get("ripple", 0.5), lo + det, hi + det);
+            if (get("poles", -1) != -1) presetSetsPoles = true;
+            if (lo + det < 80.0) foldOk = false;
+
+            for (int poles = 4; poles <= 8; ++poles)
+            {
+            Engine e; Params p;
+            p.detuneHz = det; p.bandwidthHz = bw; p.ifShiftHz = ifs; p.poles = poles; p.rippleDb = get("ripple", 0.5);
+            p.driveDb = get("drive", 0); p.feedback = get("feedback", 0) / 100; p.colorAmount = get("color", 0) / 100;
+            p.colorBand = (int) get("colorband", 0); p.compAmount = get("comp", 0) / 100; p.nuke = get("nuke", 0) > 0.5;
+            p.wahDepth = get("wah", 0) / 100; p.wahRateHz = get("wahrate", 1.5);
+            e.setParams(p); e.prepare(fs, 2);
+            std::mt19937 rng(5); std::normal_distribution<float> nd(0.f, 0.3f);
+            std::vector<float> L(48000), R(48000); for (auto& v : L) v = nd(rng); for (auto& v : R) v = nd(rng);
+            float* io[2] = { L.data(), R.data() }; e.process(io, 2, 48000);
+            for (float v : L) finiteOk = finiteOk && std::isfinite(v) && std::abs(v) < 10.f;
+            }
+        }
+        check(shiftsOk, "shifts match (c/lambda - c/529.2 nm) / 2^38");
+        check(foldOk, "every shifted band stays above 80 Hz (no fold through 0 Hz)");
+        check(finiteOk, "every preset renders finite and bounded at 4, 5, 6, 7 and 8 poles");
+        check(! presetSetsPoles && presetIndependent("poles"), "no preset sets Poles; switching crystals keeps the knob's setting");
+    }
+
+    std::printf("Presets: low cut only on Amethyst (800 Hz)\n");
     {
         bool ok = true;
         for (const auto& pr : crystalPresets())
@@ -416,7 +453,7 @@ int main()
             }
             const bool amethyst = std::string(pr.name) == "Amethyst";
             std::printf("    %-15s low cut %s%s\n", pr.name, on > 0.5f ? "ON @ " : "off", on > 0.5f ? (std::to_string((int) hz) + " Hz").c_str() : "");
-            ok &= amethyst ? (on > 0.5f && hz == 420.f) : (on < 0.5f);
+            ok &= amethyst ? (on > 0.5f && hz == 800.f) : (on < 0.5f);
         }
         check(ok, "only Amethyst engages the low cut");
     }

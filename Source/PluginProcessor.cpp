@@ -160,11 +160,12 @@ void CrystalShiftProcessor::applyPreset(int index)
     const auto& presets = crystalPresets();
     if (index < 0 || index >= (int) presets.size()) return;
     const auto& preset = presets[(size_t) index];
-    // Every parameter goes back to its default first, so presets never inherit
+    // Every parameter (except the preset-independent ones, like Poles) goes back to its default first, so presets never inherit
     // leftovers from the previous one. Quartz is exactly the defaults.
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
         {
+            if (presetIndependent(rp->getParameterID().toRawUTF8())) continue; // e.g. Poles stays put
             rp->beginChangeGesture();
             rp->setValueNotifyingHost(rp->convertTo0to1(presetValueFor(preset, *rp)));
             rp->endChangeGesture();
@@ -181,7 +182,8 @@ bool CrystalShiftProcessor::presetEdited() const
     if (index < 0 || index >= (int) presets.size()) return false;
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p))
-            if (std::abs(rp->getValue() - rp->convertTo0to1(presetValueFor(presets[(size_t) index], *rp))) > 0.002f)
+            if (! presetIndependent(rp->getParameterID().toRawUTF8())
+                && std::abs(rp->getValue() - rp->convertTo0to1(presetValueFor(presets[(size_t) index], *rp))) > 0.002f)
                 return true;
     return false;
 }

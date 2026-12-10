@@ -22,7 +22,7 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Spread | 0–50 Hz | L gets −spread, R gets +spread, for stereo width |
 | Bandwidth | 250 Hz – 20 kHz | ≤3 k: passband starts at 300 Hz; ≤~800 Hz: centred on a 700 Hz CW pitch; wide: low edge slides to ~30 Hz |
 | IF Shift | ±1 kHz | moves the passband (passband tuning) |
-| Poles | 4–8 | number of crystals |
+| Poles | 4–8 | number of crystals: more = sharper top edge, less leftover opposite-direction shift. The crystal-type presets never change it |
 | Ripple | 0–3 dB | 0 = Butterworth |
 | Sideband | USB / LSB | |
 | Drive | 0–30 dB | 0 = exactly linear |
@@ -41,7 +41,7 @@ An output high-pass that is completely separate from everything else. It's the v
 - **Off by default.** The ON/OFF button engages it at the knob's current setting, which starts at 0 Hz, where it's exactly transparent.
 - **The big knob** sweeps it from 0 Hz to 1 kHz (24 dB/oct Butterworth: −3 dB at the set frequency). Double-click to return to 0 Hz.
 - **Turning it off** only bypasses the filter. Every other control, and the knob position, stays as you left it. Switching crossfades over about 10 ms, so it never clicks.
-- **Presets:** only **Amethyst** switches it on (420 Hz). Every other preset sets it off.
+- **Presets:** only **Amethyst** switches it on, at 800 Hz, just above the bottom of its shifted band (about 636 Hz). Every other preset sets it off.
 
 ### LFOs
 Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **Target** knob that picks the control it modulates. Both start at **OFF**.
@@ -73,13 +73,22 @@ Two modulators along the bottom of the window, modelled on Ableton Live's LFO de
 ### Crystal types (sidebar presets)
 Each preset starts from the defaults and changes a few controls. "edited" appears once you move a knob away from the preset's value.
 
-| Crystal | Shift | Character |
-|---|---|---|
-| Quartz | 0 Hz | the defaults: clean SSB filter, no colour |
-| Amethyst | +180 Hz | 6 kHz wide, 3 dB mixer drive, 55 % Color on Highs, 3 Hz spread, low cut on at 420 Hz |
-| Smokey | −120 Hz | 45 % Color on Low-Mids, 4 dB drive, Comp 50 % at 4:1, 12 % feedback |
-| Garnet | −350 Hz | passband raised 200 Hz (so the shift doesn't fold), 7 poles, 60 % Color on Lows |
-| Petrified Wood | −450 Hz | 8 poles, 70 % Color on Lows, Nuke on, Wah 80 % at 1.2 Hz, −4 dB out |
+The filter numbers come from the real crystals:
+
+- **Shift = colour.** A crystal's colour is a light resonance. Impurity atoms in it absorb some light frequencies, for example iron in amethyst absorbs green-yellow around 545 nm, and the rest gets through. The centre of the light each crystal passes is moved down 38 octaves into the audio range, and the shift is how far it lands from clear quartz (white light, centred at 529 nm): `shift = (c/λ − c/529.2 nm) / 2³⁸`. Violet light is higher-frequency than red, so amethyst shifts up and the red stones shift down.
+- **Poles are yours.** The presets never touch the **Poles** knob: pick 4–8 and it stays put when you switch crystals (and moving it doesn't mark a preset "edited"). More poles give a sharper top edge and less of the faint opposite-direction shift. At Garnet's settings, 300 Hz above the band is −25 dB at 4 poles and −40 dB at 8, and the leftover opposite-direction shift is −24 dB at 4 poles and −48 dB at 8.
+- **Ripple = regularity.** Cubic garnet is the most symmetric crystal here, so it gets 0 dB (maximally flat). Amethyst is usually twinned, so it gets 0.8 dB. Petrified wood has no crystal order, so it gets 1.5 dB.
+- **IF Shift** lifts the passband just enough that the bottom of the shifted band stays above about 90 Hz, so big downward shifts don't fold back through 0 Hz.
+
+| Crystal | Light it passes | Shift | Filter | Character |
+|---|---|---|---|---|
+| Quartz | all of it (clear) | 0 Hz | 0.5 dB ripple | the defaults: clean SSB filter, no colour |
+| Amethyst | violet, 425 nm | +505 Hz | twinned → 0.8 dB ripple, 6 kHz wide | 3 dB mixer drive, 55 % Color on Highs, 3 Hz spread, low cut on at 800 Hz |
+| Smokey | brown, 590 nm | −213 Hz | 3 kHz wide | 45 % Color on Low-Mids, 4 dB drive, Comp 50 % at 4:1, 12 % feedback |
+| Garnet | red, 650 nm | −383 Hz | 0 dB ripple, passband +180 Hz | 60 % Color on Lows |
+| Petrified Wood | deep red (hematite), 750 nm | −607 Hz | 1.5 dB ripple, passband +450 Hz | 70 % Color on Lows, Nuke on, Wah 80 % at 1.2 Hz, −4 dB out |
+
+Sources for the colours: amethyst's iron band at 545 nm ([Sci. Reports 2020](https://www.nature.com/articles/s41598-020-71786-1.pdf), [GIA](https://www.gia.edu/articles/spring-2015-gemnews-amethyst-morocco-update)); smoky quartz's aluminium centre absorbing blue around 430 nm ([Mineralogical Magazine](https://rruff.info/doclib/MinMag/Volume_41/41-319-301.pdf)); almandine garnet's iron bands at 504, 520 and 573 nm ([Almandine](https://en.wikipedia.org/wiki/Almandine)); hematite's red window near 750 nm ([Clays and Clay Minerals](https://www.cambridge.org/core/journals/clays-and-clay-minerals/article/visible-diffuse-reflectance-spectrum-in-relation-to-the-color-and-crystal-properties-of-hematite/A3612620C82A7BBE41D2F429A5316398)). Where each window's centre sits, and the 38-octave transposition, are my choices: picked so the shifts land in a musical range.
 
 Wet-path order: Color → Comp → Wah → Nuke, then Mix → Output → Low cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
 

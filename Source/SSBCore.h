@@ -23,6 +23,7 @@
 
 #include "Modulation.h"
 #include "ToneStages.h"
+#include <kobdsp/CutFilter.h>
 
 namespace ssb
 {
@@ -684,8 +685,10 @@ private:
     Color color;
     Compressor comp;
     AutoWah wah;
-    LowCut lowCut;
-    HighCut hiCut;
+    // Output Low Cut (0 Hz .. 1 kHz) and Hi Cut (500 Hz .. 20 kHz): 24 dB/oct Butterworth from KobDSP.
+    // Transparent at the edge of their range, gliding cutoff, ~10 ms on/off crossfade.
+    kobdsp::CutFilter lowCut { kobdsp::CutFilter::Type::lowCut, 4 };
+    kobdsp::CutFilter hiCut { kobdsp::CutFilter::Type::highCut, 4 };
     std::array<Lfo, 2> lfos;
     std::array<double, 2> modOut {};
     FilterSpec designed {};

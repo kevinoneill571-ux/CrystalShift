@@ -1,4 +1,4 @@
-// Offline checks for SSBCore.h:  clang++ -std=c++17 -O2 -I../Source test_core.cpp -o test_core && ./test_core
+// Offline checks for SSBCore.h:  clang++ -std=c++17 -O2 -I../Source -I../../KobDSP/include test_core.cpp -o test_core && ./test_core
 #include "SSBCore.h"
 #include "Presets.h"
 #include <chrono>

@@ -8,6 +8,7 @@
 //      + C0 parallel-resonance notch) -> w
 //   -> complex mixer  Re( w * e^{j phi} )   (USB)   or   Re( conj(w) * e^{j phi} ) (LSB)
 //      with optional diode-ring saturation -> y
+//   -> SPIN LIQUID: kagome-lattice network, energy = dry input   (SpinLiquid.h)
 //   -> Color (band saturation) -> Compressor -> Auto-wah        (ToneStages.h)
 //      LFO 1 -> Color Band position, LFO 2 -> Wah amount        (Modulation.h)
 //   -> [NUKE: 1176 "all buttons in" style FET compressor, stereo-linked]
@@ -23,6 +24,7 @@
 
 #include "Modulation.h"
 #include "ToneStages.h"
+#include "SpinLiquid.h"
 #include <kobdsp/CutFilter.h>
 
 namespace ssb
@@ -234,6 +236,12 @@ struct Params
     double lowCutHz = 0.0;    // 0..1000
     bool hiCutOn = false;
     double hiCutHz = 20000.0; // 500..20000 (20 kHz = no cut)
+    // Spin liquid (herbertsmithite's kagome lattice); liquid 0 = off
+    double liquid = 0.0;       // 0..1
+    double gapDb = -30.0;      // -60..0
+    double exchangeHz = 2.0;   // J: 0.5..40
+    double latticeHz = 110.0;  // 30..1000
+    double coherenceS = 1.5;   // 0.1..10
 };
 
 //==============================================================================
@@ -309,6 +317,7 @@ public:
         wah.prepare(fs, (int) chans.size());
         lowCut.prepare(fs, (int) chans.size());
         hiCut.prepare(fs, (int) chans.size());
+        spin.prepare(fs);
         lfos[0].prepare(fs, 0x1234567u);
         lfos[1].prepare(fs, 0x7654321u);
         snapToTargets();
@@ -332,6 +341,7 @@ public:
         color.reset();
         comp.reset();
         wah.reset();
+        spin.reset();
         for (auto& l : lfos) l.reset();
         modOut = {};
         lowCut.reset(target.lowCutOn, target.lowCutHz);
@@ -356,6 +366,7 @@ public:
 
     const FilterDesign& currentDesign() const { return des; }
     double nukeGainReductionDb() const { return nukeStage.gainReductionDb(); }
+    const SpinLiquid& spinLiquid() const { return spin; }
 
     // In-place processing of non-interleaved buffers.
     void process(float* const* io, int numChannels, int numSamples)
@@ -409,6 +420,7 @@ public:
             const double lowCutHz  = modded(ModTarget::LowCutFreq, kRangeLowCut, target.lowCutHz);
             const bool hiCutOn     = modded(ModTarget::HiCut, kRangeUnit, target.hiCutOn ? 1.0 : 0.0) >= 0.5;
             const double hiCutHz   = modded(ModTarget::HiCutFreq, kRangeHiCut, target.hiCutHz);
+            const double liquidAmt = modded(ModTarget::Liquid, kRangeUnit, cur.liquid);
             colorBandWeights(bandPos, cur.colorW.data());
             // Ratio glides between the 2/4/8/20 steps when modulated (no gain jumps)
             const int ri = std::min((int) ratioPos, 2);
@@ -482,6 +494,30 @@ public:
                 wetS[(size_t) c] = wet;
             }
 
+            // 5b. Spin liquid: the crystal's output runs through the kagome lattice; the
+            //     dry input's energy breaks singlets. Fully skipped at 0 (bit-identical).
+            if (liquidAmt > 1e-5)
+            {
+                SpinLiquid::Settings ss;
+                ss.gapDb = modded(ModTarget::Gap, kRangeGap, target.gapDb);
+                ss.exchangeHz = modded(ModTarget::Exchange, kRangeExchange, target.exchangeHz);
+                ss.latticeHz = modded(ModTarget::Lattice, kRangeLattice, target.latticeHz);
+                ss.coherenceS = modded(ModTarget::Coherence, kRangeCoherence, target.coherenceS);
+                double in = 0.0, energy = 0.0;
+                for (int c = 0; c < numChannels; ++c)
+                {
+                    in += wetS[(size_t) c];
+                    energy = std::max(energy, std::abs(dryS[(size_t) c]));
+                }
+                in /= std::max(1, numChannels);
+                const auto [sl, sr] = spin.process(in, energy, ss);
+                for (int c = 0; c < numChannels; ++c)
+                {
+                    const double lat = numChannels == 1 ? 0.5 * (sl + sr) : (c == 0 ? sl : sr);
+                    wetS[(size_t) c] += liquidAmt * (lat - wetS[(size_t) c]);
+                }
+            }
+
             // 6. Color: band-focused analog saturation
             for (int c = 0; c < numChannels; ++c)
                 wetS[(size_t) c] = color.process(c, wetS[(size_t) c], colorAmt, cur.colorW.data());
@@ -529,6 +565,7 @@ public:
                 io[c][i] = (float) hiCut.process(c, lowCut.process(c, out));
             }
         }
+        spin.publish();
         for (size_t l = 0; l < 2; ++l)
         {
             uiPhase[l].store((float) lfos[l].phase());
@@ -549,7 +586,7 @@ private:
     struct Smoothed
     {
         double detuneHz, spreadHz, logBw, ifShiftHz, rippleDb, sideband, driveDb, feedback, mix, outputDb, nuke;
-        double colorAmount, compAmount, wahDepth, colorBandPos;
+        double colorAmount, compAmount, wahDepth, colorBandPos, liquid;
         std::array<double, 3> colorW;
         int poles;
     };
@@ -581,6 +618,7 @@ private:
         cur.compAmount = target.compAmount;
         cur.wahDepth = target.wahDepth;
         cur.colorBandPos = target.colorBand;
+        cur.liquid = target.liquid;
         colorBandWeights(cur.colorBandPos, cur.colorW.data());
         cur.poles = target.poles;
         designNow();
@@ -601,6 +639,7 @@ private:
         sm(cur.compAmount, target.compAmount);
         sm(cur.wahDepth, target.wahDepth);
         sm(cur.colorBandPos, (double) target.colorBand);
+        sm(cur.liquid, target.liquid);
     }
 
     // Every kCoefInterval samples: glide the filter geometry towards its target,
@@ -673,6 +712,10 @@ private:
     static constexpr ModRange kRangeLowCut { ModRange::Skew, 0.0, 1000.0, 0.45 };
     static constexpr ModRange kRangeHiCut { ModRange::Log, 500.0, 20000.0 };
     static constexpr ModRange kRangeLfoRate { ModRange::Log, 0.01, 40.0 };
+    static constexpr ModRange kRangeGap { ModRange::Lin, -60.0, 0.0 };
+    static constexpr ModRange kRangeExchange { ModRange::Log, 0.5, 40.0 };
+    static constexpr ModRange kRangeLattice { ModRange::Log, 30.0, 1000.0 };
+    static constexpr ModRange kRangeCoherence { ModRange::Log, 0.1, 10.0 };
 
     double fs = 48000.0;
     double smoothCoef = 0.001, geomCoef = 0.01;
@@ -685,6 +728,7 @@ private:
     Color color;
     Compressor comp;
     AutoWah wah;
+    SpinLiquid spin;
     // Output Low Cut (0 Hz .. 1 kHz) and Hi Cut (500 Hz .. 20 kHz): 24 dB/oct Butterworth from KobDSP.
     // Transparent at the edge of their range, gliding cutoff, ~10 ms on/off crossfade.
     kobdsp::CutFilter lowCut { kobdsp::CutFilter::Type::lowCut, 4 };

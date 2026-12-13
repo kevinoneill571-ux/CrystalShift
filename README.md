@@ -6,6 +6,7 @@ Everything runs at audio rate on complex (analytic) signals, so there is no MHz 
 x + fb·y[n-1] → Hilbert (Niemitalo all-pass pair) → z
   → crystal ladder: N × [ BVD series-resonance pole · C0 parallel-resonance notch ]  (complex, one-sided)
   → mixer: Re(w·e^{jφ}) for USB, Re(conj(w)·e^{jφ}) for LSB, with optional diode-ring saturation
+  → spin liquid (herbertsmithite's kagome lattice; off unless Liquid > 0)
   → dry/wet → out
 ```
 
@@ -34,6 +35,11 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Ratio | 2:1 / 4:1 / 8:1 / 20:1 | compressor ratio |
 | Wah | 0–100 % | auto-wah depth (0 = off) |
 | Wah Rate | 0.1–8 Hz | speed of the rocking-foot LFO; playing harder also opens the pedal |
+| Liquid | 0–100 % | spin liquid amount (0 = off). See "Spin liquid" below |
+| Gap | −60 – 0 dB | input level needed to break a singlet |
+| Exchange J | 0.5–40 Hz | mean rate the pairing moves (singlets resonate, spinons hop) |
+| Lattice | 30 Hz – 1 kHz | root pitch of the 12 copper sites |
+| Coherence | 0.1–10 s | how long the lattice rings (T60) |
 | Mix, Output | | |
 
 ### Low cut (right-hand panel)
@@ -51,11 +57,11 @@ An output low-pass, the mirror of the low cut and the very last thing in the cha
 - **Output filters graph:** between the two knobs, one curve shows the low cut and hi cut together.
 
 ### LFOs
-Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **Target** knob that picks the control it modulates. Both start at **OFF**.
+Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **MAP** button that picks the control it modulates. Both start at **OFF**.
 
 | Control | What it does |
 |---|---|
-| Target | the control this LFO modulates: OFF, Detune, Spread, Bandwidth, IF Shift, Poles, Ripple, Sideband, Drive, Feedback, Color, Color Band, Comp, Ratio, Nuke, Wah, Wah Rate, Mix, Output, Low Cut, Low Cut Freq, the other LFO's Rate or Depth, Hi Cut or Hi Cut Freq. Double-click for OFF. The lane title shows the current target |
+| Map | press **MAP**, then click the control this LFO should modulate. The window dims, and every control you can map lights up in the LFO's colour. That covers every knob, menu and button in the plug-in except the crystal presets and the LFOs' own controls, plus the other LFO's Rate and Depth. Esc, MAP again, or a click anywhere else cancels. A mapped control wears a small badge with the LFO's number, and **×** next to the target name clears it back to OFF. The lane title shows the current target. (The Target is still an automatable parameter, so saved sessions and host automation keep working.) |
 | Waveform | Sine, Up, Down, Triangle, Square, Random (sample & hold), Bin (random ±1), Stray (smooth random), Glider (holds, then glides to the next random value) |
 | Bipolar / Unipolar | moves the target both ways around its knob value, or upward only |
 | Sync | Rate in Hz (0.01–40) or tempo-synced (8 bars … 1/32, with dotted and triplet values). While the host plays, synced LFOs lock to the song position |
@@ -94,10 +100,31 @@ The filter numbers come from the real crystals:
 | Smokey | brown, 590 nm | −213 Hz | 3 kHz wide | 45 % Color on Low-Mids, 4 dB drive, Comp 50 % at 4:1, 12 % feedback |
 | Garnet | red, 650 nm | −383 Hz | 0 dB ripple, passband +180 Hz | 60 % Color on Lows |
 | Petrified Wood | deep red (hematite), 750 nm | −607 Hz | 1.5 dB ripple, passband +450 Hz | 70 % Color on Lows, Nuke on, Wah 80 % at 1.2 Hz, −4 dB out |
+| Herbertsmithite | blue-green (Cu²⁺ absorbs red), 500 nm | +120 Hz | 0.6 dB ripple, 4.5 kHz wide | the spin liquid: Liquid 70 %, Gap −42 dB, Exchange J 14.4 Hz, Lattice 110 Hz, Coherence 3 s, 2 Hz spread |
 
 Sources for the colours: amethyst's iron band at 545 nm ([Sci. Reports 2020](https://www.nature.com/articles/s41598-020-71786-1.pdf), [GIA](https://www.gia.edu/articles/spring-2015-gemnews-amethyst-morocco-update)); smoky quartz's aluminium centre absorbing blue around 430 nm ([Mineralogical Magazine](https://rruff.info/doclib/MinMag/Volume_41/41-319-301.pdf)); almandine garnet's iron bands at 504, 520 and 573 nm ([Almandine](https://en.wikipedia.org/wiki/Almandine)); hematite's red window near 750 nm ([Clays and Clay Minerals](https://www.cambridge.org/core/journals/clays-and-clay-minerals/article/visible-diffuse-reflectance-spectrum-in-relation-to-the-color-and-crystal-properties-of-hematite/A3612620C82A7BBE41D2F429A5316398)). Where each window's centre sits, and the 38-octave transposition, are my choices: picked so the shifts land in a musical range.
 
-Wet-path order: Color → Comp → Wah → Nuke, then Mix → Output → Low cut → Hi cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
+Wet-path order: Spin liquid → Color → Comp → Wah → Nuke, then Mix → Output → Low cut → Hi cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
+
+### Spin liquid (Herbertsmithite)
+Herbertsmithite, ZnCu₃(OH)₆Cl₂, is a green copper mineral and the best-known candidate **quantum spin liquid**. Its Cu²⁺ ions (spin ½, magnetic) sit in flat kagome layers of corner-sharing triangles, kept apart by non-magnetic Zn²⁺. On a triangle, neighbouring spins can't all point opposite ways, so they never order. Instead they pair into entangled **singlets**, and the ground state is a superposition of all the ways to pair them up. This stage follows that picture. The **input sound is the energy**, and what you hear is the entanglement it leaves behind.
+
+- **The lattice:** 12 copper sites on a kagome lattice, wrapped on a torus (2 × 2 unit cells: 24 bonds, 4 hexagons, 8 triangles). Each site is a tuned delay line. The sites form a chord on the **Lattice** root: a major triad per unit cell (1, 5/4, 3/2), with the cells stacked at 1, 3/2, 2 and 3.
+- **Singlets:** two paired sites are mixed by a 45° rotation, so their energy keeps trading back and forth. The pairing never sits still: about **Exchange J** times a second, at random (Poisson) times, an alternating six-site loop flips its pairs. This is Anderson's resonating valence bond liquid.
+- **Energy breaks singlets:** when the dry input's envelope rises above the **Gap**, a pair breaks into two **spinons**: unpaired sites that ring at their own pitch. Up to four exist at once. A spinon hops by stealing a neighbour's partner: spinon at *s*, neighbour *n* paired with *m*, so *s* pairs with *n* and the spinon lands on *m*. The ions never move, only the pattern, so the spinon is an emergent particle, and you hear its note move around the chord.
+- **Visons and braiding:** a Z₂ gauge field on the bonds puts flux −1 through two hexagons: the **visons** (shaded in the lattice view). A spinon's path picks up the gauge sign of every bond it crosses, so carrying it once around a vison multiplies its phase by −1, while a loop around an empty hexagon gives +1. That is the mutual-semion statistics of a Z₂ spin liquid, and the tests check it. The phase sets the polarity of the spinon's comb: −1 resonates at odd half-harmonics, so **a braided spinon drops an octave and turns hollow**. Moving one particle around another changes it.
+- **Healing:** when the input drops below the gap, spinons that meet pair up again, and the lattice returns to a pure singlet liquid.
+- **Stable by construction:** the feedback matrix is always rotations on disjoint pairs times a per-line gain below 1. Every rotation and polarity change ramps over ≤ 20 ms, so nothing clicks. Liquid at 0 skips the stage completely, so the output is bit-identical to having no stage at all.
+- **Lattice view** (top right): copper sites, singlets in green (brightness follows the pair's rotation), spinons glowing teal (magenta once a braid has flipped them), and the visons as shaded hexagons. The torus repeats like the real crystal, so you see several copies of it. The line underneath counts spinons and braids so far, and says whether the input is above the gap.
+
+Where the Herbertsmithite numbers come from:
+- **Shift:** the colour rule above. Cu²⁺ absorbs red, so the window sits in the blue-green, centred at about 500 nm, which gives +120 Hz.
+- **Exchange J:** herbertsmithite's spins couple with J ≈ 190 K ≈ 3.96 THz. Moved down the same 38 octaves as the colours, that is **14.4 Hz**.
+- **Gap −42 dB:** herbertsmithite's spin gap is tiny (perhaps zero), so a little energy breaks singlets.
+- **Ripple 0.6 dB:** the kagome layers are well ordered, but about 15 % of the zinc sites hold a stray copper.
+- Lattice (110 Hz) and Coherence (3 s) are musical choices, not measurements.
+
+Honest limits: the lattice topology, the gauge field and the braiding phase are computed exactly. Mapping the phase to comb polarity, and the pairs to delay-line rotations, is the sonification. A real Z₂ phase only shows up in interference, and whether herbertsmithite's liquid is gapped Z₂ or gapless is still an open question.
 
 ### Nuke
 Pressing every ratio button on an 1176 shifts the FET bias. This mode copies the results:

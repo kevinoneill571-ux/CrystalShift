@@ -39,6 +39,13 @@ struct CrystalPreset
 //  - IF Shift lifts the passband just enough that the shifted band's bottom stays
 //    above ~90 Hz, so big downward shifts don't fold back through 0 Hz.
 //  The tone stages (Color, Comp, Wah, Nuke, Low cut) are each crystal's character.
+//  Herbertsmithite, ZnCu3(OH)6Cl2, is the one that switches on the spin liquid:
+//    - Shift: Cu2+ absorbs red, so it passes blue-green, centre ~500 nm -> +120 Hz.
+//    - Ripple 0.6 dB: well-ordered kagome layers, but ~15% of the Zn sites hold a stray Cu.
+//    - Exchange J: its spins couple with J ~ 190 K = 3.96 THz; moved down the same
+//      38 octaves as the colours, that's 14.4 Hz.
+//    - Gap -42 dB: herbertsmithite's gap is tiny (perhaps zero), so little energy breaks singlets.
+//    - Lattice 110 Hz and Coherence 3 s are musical choices, not measurements.
 inline const std::vector<CrystalPreset>& crystalPresets()
 {
     static const std::vector<CrystalPreset> presets {
@@ -61,6 +68,10 @@ inline const std::vector<CrystalPreset>& crystalPresets()
           { { "detune", -607.f }, { "ifshift", 450.f }, { "bandwidth", 3500.f }, { "ripple", 1.5f },
             { "color", 70.f }, { "colorband", 0.f }, { "nuke", 1.f }, { "wah", 80.f }, { "wahrate", 1.2f },
             { "output", -4.f } } },
+
+        { "Herbertsmithite", "Blue-green (500 nm): +120 Hz. Kagome spin liquid.", 0xff2fae8f,
+          { { "detune", 120.f }, { "spread", 2.f }, { "bandwidth", 4500.f }, { "ripple", 0.6f },
+            { "liquid", 70.f }, { "gap", -42.f }, { "exchange", 14.4f }, { "lattice", 110.f }, { "coherence", 3.f } } },
     };
     return presets;
 }

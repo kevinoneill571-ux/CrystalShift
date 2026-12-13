@@ -43,6 +43,9 @@ public:
     float lfoValue(int i) const { return engine.lfoValue(i); }
     void retriggerLfo(int i) { engine.retriggerLfo(i); }
 
+    // Spin-liquid lattice state for the UI.
+    const ssb::SpinLiquid& spinLiquid() const { return engine.spinLiquid(); }
+
     juce::AudioProcessorValueTreeState apvts;
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <algorithm>
 
 using namespace ssb;
 static int failures = 0;
@@ -310,6 +311,7 @@ int main()
             p.colorAmount = 0.5; p.compAmount = 0.5; p.wahDepth = 0.5; p.lowCutOn = true; p.lowCutHz = 200;
             p.hiCutOn = true; p.hiCutHz = 2500;
             p.spreadHz = 10; p.feedback = 0.3; p.driveDb = 6;
+            p.liquid = 0.5; p.gapDb = -30; p.exchangeHz = 8;
             auto& l = p.lfo[(size_t) lfoIdx];
             l.wave = (int) LfoWave::Square; l.rateHz = 3.0; l.depth = depth; l.target = tgt;
             // the other LFO drives Detune, so its Rate/Depth are audible targets too
@@ -447,7 +449,7 @@ int main()
     std::printf("Presets: shift from colour, no folding, any Poles setting works\n");
     {
         const double c = 299792458.0, ref = c / 529.2e-9, oct = std::pow(2.0, 38);
-        const std::pair<const char*, double> colour[] = { { "Amethyst", 425 }, { "Smokey", 590 }, { "Garnet", 650 }, { "Petrified Wood", 750 } };
+        const std::pair<const char*, double> colour[] = { { "Amethyst", 425 }, { "Smokey", 590 }, { "Garnet", 650 }, { "Petrified Wood", 750 }, { "Herbertsmithite", 500 } };
         bool shiftsOk = true, foldOk = true, finiteOk = true, presetSetsPoles = false;
         for (const auto& pr : crystalPresets())
         {
@@ -497,6 +499,81 @@ int main()
             ok &= amethyst ? (on > 0.5f && hz == 800.f) : (on < 0.5f);
         }
         check(ok, "only Amethyst engages the low cut");
+    }
+
+    std::printf("Spin liquid: kagome lattice topology\n");
+    {
+        KagomeLattice k;
+        bool deg4 = true;
+        for (int i = 0; i < KagomeLattice::kSites; ++i)
+        {
+            std::array<int, 4> n = k.neighbours(i);
+            std::sort(n.begin(), n.end());
+            deg4 = deg4 && std::unique(n.begin(), n.end()) == n.end() && n[0] != i;
+        }
+        check(deg4, "every Cu site has 4 distinct neighbours (2 triangles)");
+        bool hexOk = true;
+        for (int h = 0; h < KagomeLattice::kHexes; ++h)
+            for (int j = 0; j < 6; ++j) hexOk = hexOk && k.adjacent(k.hexagon(h)[(size_t) j], k.hexagon(h)[(size_t) ((j + 1) % 6)]);
+        check(hexOk, "hexagons are closed 6-rings of bonds");
+        int visons = 0;
+        for (int h = 0; h < KagomeLattice::kHexes; ++h) visons += k.flux(h) < 0;
+        std::printf("    %d visons (hexagons with flux -1)\n", visons);
+        check(visons == 2, "exactly two visons");
+        check(k.consistent() && k.spinons() == 0, "starts as a full singlet covering, no spinons");
+
+        // A spinon carried all the way around a hexagon picks up that hexagon's flux.
+        bool braidOk = true;
+        for (int h = 0; h < KagomeLattice::kHexes; ++h)
+        {
+            int ph = 1;
+            const auto& r = k.hexagon(h);
+            for (int j = 0; j < 6; j += 2) ph *= k.hopPhase(r[(size_t) j], r[(size_t) j + 1], r[(size_t) ((j + 2) % 6)]);
+            braidOk = braidOk && ph == k.flux(h);
+        }
+        check(braidOk, "a loop around a vison gives -1, around an empty hexagon +1");
+    }
+
+    std::printf("Spin liquid: energy breaks singlets, braiding flips spinons, silence heals\n");
+    {
+        SpinLiquid sl; sl.prepare(fs);
+        SpinLiquid::Settings st; st.gapDb = -30; st.exchangeHz = 20;
+        std::mt19937 rng(4); std::normal_distribution<double> nd(0.0, 0.2);
+        int maxSpin = 0; bool consistent = true, bounded = true;
+        auto run = [&](int n, double amp) {
+            for (int i = 0; i < n; ++i)
+            {
+                const double x = amp * nd(rng);
+                auto [l, r] = sl.process(x, std::abs(x), st);
+                bounded = bounded && std::isfinite(l) && std::isfinite(r) && std::abs(l) < 2 && std::abs(r) < 2;
+                if (i % 64 == 0) { consistent = consistent && sl.state().consistent(); maxSpin = std::max(maxSpin, sl.state().spinons()); }
+            }
+        };
+        run(48000, 0.001); // -60 dB: under the gap
+        const int quietSpinons = maxSpin;
+        maxSpin = 0;
+        run(48000 * 8, 1.0); // loud: over the gap
+        const int loudSpinons = maxSpin;
+        const long braids = sl.state().braids();
+        run(48000 * 6, 0.0); // silence: spinons recombine
+        const int after = sl.state().spinons();
+        std::printf("    spinons: quiet %d, loud up to %d, after silence %d | braids %ld\n", quietSpinons, loudSpinons, after, braids);
+        check(quietSpinons == 0, "below the gap the singlets stay whole");
+        check(loudSpinons >= 2, "energy above the gap makes spinons");
+        check(braids > 0, "hopping spinons braid around visons (phase flips)");
+        check(after == 0, "silence lets the spinons pair up again");
+        check(consistent, "the pairing stays a valid singlet covering throughout");
+        check(bounded, "network output finite and bounded");
+
+        // Liquid 0 skips the stage entirely, whatever its other knobs say.
+        Engine e0; Params p0; p0.liquid = 0.0; e0.setParams(p0); e0.prepare(fs, 2);
+        Engine e1; Params p1 = p0; p1.liquid = 0.0; p1.gapDb = 0; p1.latticeHz = 300; e1.setParams(p1); e1.prepare(fs, 2);
+        std::vector<float> a(24000), b(24000), c(24000), d(24000);
+        for (size_t i = 0; i < a.size(); ++i) a[i] = c[i] = (float) nd(rng), b[i] = d[i] = (float) nd(rng);
+        float* io0[2] = { a.data(), b.data() }; float* io1[2] = { c.data(), d.data() };
+        e0.process(io0, 2, 24000); e1.process(io1, 2, 24000);
+        double md = 0; for (size_t i = 0; i < a.size(); ++i) md = std::max(md, (double) std::abs(a[i] - c[i]));
+        check(md == 0.0, "Liquid 0: the other spin-liquid controls leave the sound bit-identical");
     }
 
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nall checks passed\n", failures);

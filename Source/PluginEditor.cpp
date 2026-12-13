@@ -9,7 +9,132 @@ constexpr int kSidebarWidth = 210;
 constexpr int kLowCutWidth = 180;
 const juce::Colour lowCutColour { 0xff6ec6ff };
 const juce::Colour hiCutColour { 0xffffa36e };
+const juce::Colour spinGreen { 0xff3fd39f }, spinFlip { 0xffff5fd2 }, vison { 0xff8a6cff }, copper { 0xffc98a5a };
 } // namespace
+
+void LatticeView::paint(juce::Graphics& g)
+{
+    using K = ssb::KagomeLattice;
+    auto r = getLocalBounds().toFloat();
+    g.setColour(panel);
+    g.fillRoundedRectangle(r, 6.f);
+    const auto& sl = proc.spinLiquid();
+    const auto pr = proc.readParams();
+    const bool on = pr.liquid > 0.0;
+
+    g.setColour(textDim);
+    g.setFont(juce::FontOptions(10.f, juce::Font::bold));
+    g.drawText("KAGOME LATTICE  Cu2+", r.reduced(8.f, 5.f).toNearestInt(), juce::Justification::topLeft);
+
+    // Lattice coordinates -> pixels. The 12-site torus repeats like the real crystal, so
+    // every copy of it that falls in the panel is drawn (periods (2,0) and (1, sqrt3)).
+    auto plot = r.reduced(6.f).withTrimmedTop(14.f).withTrimmedBottom(14.f);
+    const double viewW = 3.4;
+    const float sc = plot.getWidth() / (float) viewW;
+    const double viewH = plot.getHeight() / sc;
+    const double x0 = 0.15, y0 = 0.65 - 0.5 * viewH; // lattice point at the panel's left/bottom
+    auto pt = [&](double x, double y) { return juce::Point<float>(plot.getX() + sc * (float) (x - x0), plot.getBottom() - sc * (float) (y - y0)); };
+    auto pos = [&](int i) { double x, y; K::position(i, x, y); return std::pair { x, y }; };
+    auto disp = [&](int a, int b) { // shortest displacement a -> b on the torus
+        auto [xa, ya] = pos(a); auto [xb, yb] = pos(b);
+        double bx = 0, by = 0, best = 1e9;
+        for (int m = -1; m <= 1; ++m)
+            for (int n = -1; n <= 1; ++n)
+            {
+                const double dx = xb - xa + 2.0 * m + 1.0 * n, dy = yb - ya + 1.7320508 * n;
+                if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; bx = dx; by = dy; }
+            }
+        return std::pair { bx, by };
+    };
+    std::vector<std::pair<double, double>> images; // torus copies that reach the panel
+    for (int m = -3; m <= 3; ++m)
+        for (int n = -2; n <= 2; ++n)
+        {
+            const double ix = 2.0 * m + n, iy = 1.7320508 * n;
+            if (ix + 2.6 > x0 - 0.6 && ix < x0 + viewW + 0.6 && iy + 1.8 > y0 - 0.6 && iy < y0 + viewH + 0.6) images.emplace_back(ix, iy);
+        }
+    auto drawBond = [&](int a, int b, float width) {
+        auto [xa, ya] = pos(a);
+        auto [dx, dy] = disp(a, b);
+        for (auto [ix, iy] : images) g.drawLine(juce::Line<float>(pt(xa + ix, ya + iy), pt(xa + dx + ix, ya + dy + iy)), width);
+    };
+
+    g.saveState();
+    g.reduceClipRegion(plot.expanded(4.f).toNearestInt());
+    const float alpha = on ? 1.f : 0.35f;
+
+    // visons: hexagons with flux -1
+    for (int h = 0; h < K::kHexes; ++h)
+        if (topo.flux(h) < 0)
+            for (auto [ix, iy] : images)
+            {
+                double cx, cy; K::hexCentre(h, cx, cy);
+                cx += ix; cy += iy;
+                juce::Path hp;
+                for (int k = 0; k < 6; ++k)
+                {
+                    const double a = ssb::kPi / 3.0 * k;
+                    const auto p = pt(cx + 0.5 * std::cos(a), cy + 0.5 * std::sin(a));
+                    k == 0 ? hp.startNewSubPath(p) : hp.lineTo(p);
+                }
+                hp.closeSubPath();
+                g.setColour(vison.withAlpha(0.22f * alpha));
+                g.fillPath(hp);
+                g.setColour(vison.withAlpha(0.8f * alpha));
+                g.setFont(juce::FontOptions(9.f, juce::Font::bold));
+                g.drawText("v", juce::Rectangle<float>(14.f, 12.f).withCentre(pt(cx, cy)), juce::Justification::centred);
+            }
+
+    // every bond, faint
+    g.setColour(grid.brighter(0.3f).withAlpha(alpha));
+    for (const auto& b : topo.bonds()) drawBond(b.a, b.b, 1.f);
+
+    // singlets: brightness follows the pair's mixing angle
+    for (int i = 0; i < K::kSites; ++i)
+    {
+        const int p = sl.uiPartnerOf(i);
+        if (p <= i) continue;
+        const float t = sl.uiThetaOf(i) / (float) K::kThetaMax;
+        g.setColour(spinGreen.withAlpha((0.25f + 0.75f * t) * alpha));
+        drawBond(i, p, 1.5f + 2.5f * t);
+    }
+
+    // sites; spinons glow (magenta once a braid has flipped their phase)
+    const float rad = std::max(2.5f, sc * 0.05f);
+    int spinons = 0;
+    for (int i = 0; i < K::kSites; ++i)
+    {
+        const bool isSpinon = sl.uiPartnerOf(i) < 0;
+        spinons += isSpinon;
+        const auto col = sl.uiPhaseOf(i) < 0 ? spinFlip : teal;
+        auto [x, y] = pos(i);
+        for (auto [ix, iy] : images)
+        {
+            const auto c = pt(x + ix, y + iy);
+            if (isSpinon)
+            {
+                g.setColour(col.withAlpha(0.25f * alpha));
+                g.fillEllipse(juce::Rectangle<float>(rad * 5.f, rad * 5.f).withCentre(c));
+                g.setColour(col.withAlpha(alpha));
+                g.fillEllipse(juce::Rectangle<float>(rad * 2.6f, rad * 2.6f).withCentre(c));
+            }
+            else
+            {
+                g.setColour(copper.withAlpha(alpha));
+                g.fillEllipse(juce::Rectangle<float>(rad * 2.f, rad * 2.f).withCentre(c));
+            }
+        }
+    }
+    g.restoreState();
+
+    g.setColour(textDim);
+    g.setFont(10.f);
+    const float e = sl.uiEnergyDb();
+    juce::String info = on ? "spinons " + juce::String(spinons) + "   braids " + juce::String(sl.uiBraidCount())
+                                 + "   energy " + (e > pr.gapDb ? "above" : "below") + " gap"
+                           : juce::String("LIQUID OFF");
+    g.drawText(info, r.reduced(8.f, 4.f).toNearestInt(), juce::Justification::bottomLeft);
+}
 
 void ResponseView::paint(juce::Graphics& g)
 {
@@ -172,19 +297,33 @@ LfoLane::LfoLane(CrystalShiftProcessor& p, int i, juce::Colour c)
     syncAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, pid("sync"), syncButton);
     holdAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, pid("hold"), holdButton);
 
-    // TARGET: which control this LFO modulates. Stepped knob, OFF by default
-    // (double-click returns to OFF).
-    targetKnob = &knob(pid("target"), "TARGET", "");
-    targetKnob->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, true, 84, 14);
-    targetKnob->slider.setDoubleClickReturnValue(true, 0.0);
-    targetKnob->slider.setTooltip("Pick the control this LFO modulates. Double-click for OFF.");
-    targetKnob->label.setColour(juce::Label::textColourId, colour);
+    // TARGET: press MAP, then click the control this LFO should modulate. × clears it (OFF).
+    mapButton.setClickingTogglesState(false);
+    mapButton.setColour(juce::TextButton::buttonColourId, panel.brighter(0.05f));
+    mapButton.setColour(juce::TextButton::buttonOnColourId, colour);
+    mapButton.setColour(juce::TextButton::textColourOffId, colour);
+    mapButton.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    mapButton.setTooltip("Map: press, then click any control for this LFO to modulate. Esc cancels.");
+    mapButton.onClick = [this] { if (onMap) onMap(); };
+    addAndMakeVisible(mapButton);
+    clearButton.setColour(juce::TextButton::buttonColourId, panel.brighter(0.05f));
+    clearButton.setColour(juce::TextButton::textColourOffId, textDim);
+    clearButton.setTooltip("Clear the mapping (OFF)");
+    clearButton.onClick = [this] {
+        if (auto* prm = proc.apvts.getParameter(pid("target")))
+        {
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost(prm->convertTo0to1(0.f));
+            prm->endChangeGesture();
+        }
+    };
+    addAndMakeVisible(clearButton);
 
     rateKnob = &knob(pid("rate"), "RATE", "");
     divKnob = &knob(pid("div"), "RATE", "");
     knob(pid("shape"), "SHAPE", " %");
     knob(pid("steps"), "STEPS", "");
-    knob(pid("depth"), "DEPTH", " %");
+    depthKnob = &knob(pid("depth"), "DEPTH", " %");
     knob(pid("offset"), "OFFSET", " %");
     knob(pid("phase"), "PHASE", " %");
     knob(pid("jitter"), "JITTER", " %");
@@ -222,8 +361,8 @@ void LfoLane::tick()
     if (t != lastTarget)
     {
         lastTarget = t;
-        targetKnob->slider.setAlpha(t == 0 ? 0.6f : 1.0f);
-        repaint(titleArea);
+        clearButton.setVisible(t != 0);
+        repaint();
     }
     repaint(scopeArea);
 }
@@ -238,6 +377,14 @@ void LfoLane::paint(juce::Graphics& g)
     const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
     g.drawText("LFO " + juce::String(index + 1) + "  >  " + juce::String(ssb::modTargetName(t, index)).toUpperCase(),
                titleArea, juce::Justification::left);
+
+    // TARGET cell: label, MAP button, and the mapped control's name
+    g.setFont(juce::FontOptions(10.f, juce::Font::bold));
+    g.drawText("TARGET", targetLabelArea, juce::Justification::centred);
+    g.setColour(t == 0 ? textDim : juce::Colours::white.withAlpha(0.9f));
+    g.setFont(juce::FontOptions(10.5f));
+    g.drawFittedText(t == 0 ? juce::String("OFF") : juce::String(ssb::modTargetName(t, index)), targetNameArea,
+                     juce::Justification::centred, 1, 0.8f);
 
     // waveform as applied (depth / offset / polarity), plus the live output dot
     auto sc = scopeArea.toFloat();
@@ -272,7 +419,7 @@ void LfoLane::paint(juce::Graphics& g)
     const float dx = sc.getX() + 4.f + proc.lfoPhase(index) * (float) n, dy = yOf(proc.lfoValue(index));
     g.setColour(juce::Colours::white);
     g.fillEllipse(dx - 3.5f, dy - 3.5f, 7.f, 7.f);
-    const char* hint = t == 0 ? "pick a TARGET" : (depth <= 0.0 && std::abs(offset) < 1e-6 ? "turn up DEPTH" : nullptr);
+    const char* hint = t == 0 ? "press MAP" : (depth <= 0.0 && std::abs(offset) < 1e-6 ? "turn up DEPTH" : nullptr);
     if (hint != nullptr)
     {
         g.setColour(textDim);
@@ -306,16 +453,94 @@ void LfoLane::resized()
         k.label.setBounds(cell.removeFromTop(13));
         k.slider.setBounds(cell);
     };
-    place(*targetKnob, r.removeFromLeft(86));
+    {
+        auto cell = r.removeFromLeft(86).reduced(4, 0);
+        targetLabelArea = cell.removeFromTop(13);
+        cell.removeFromTop(6);
+        mapButton.setBounds(cell.removeFromTop(28));
+        cell.removeFromTop(6);
+        auto nameRow = cell.removeFromTop(18);
+        clearButton.setBounds(nameRow.removeFromRight(18));
+        nameRow.removeFromRight(2);
+        targetNameArea = nameRow;
+    }
     const int cw = r.getWidth() / 8;
     auto rateCell = r.removeFromLeft(cw);
     place(*rateKnob, rateCell);
     place(*divKnob, rateCell);
-    for (size_t k = 3; k < knobs.size(); ++k) place(*knobs[k], r.removeFromLeft(cw));
+    for (size_t k = 2; k < knobs.size(); ++k) place(*knobs[k], r.removeFromLeft(cw));
+}
+
+void LfoLane::setArmed(bool armed)
+{
+    mapButton.setToggleState(armed, juce::dontSendNotification);
+    mapButton.setButtonText(armed ? "MAPPING" : "MAP");
 }
 
 //==============================================================================
-CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcessorEditor(p), proc(p), view(p),
+int MapOverlay::targetAt(juce::Point<int> p) const
+{
+    for (int i = 0; i < (int) targets.size(); ++i)
+        if (targets[(size_t) i].area.contains(p)) return i;
+    return -1;
+}
+
+void MapOverlay::paint(juce::Graphics& g)
+{
+    // Dim everything except the mappable controls and the MAP button (even-odd holes).
+    juce::Path dim;
+    dim.addRectangle(getLocalBounds().toFloat());
+    for (const auto& t : targets) dim.addRoundedRectangle(t.area.toFloat(), 5.f);
+    dim.addRoundedRectangle(keepVisible.toFloat().expanded(2.f), 4.f);
+    dim.setUsingNonZeroWinding(false);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.fillPath(dim);
+
+    for (int i = 0; i < (int) targets.size(); ++i)
+    {
+        const auto a = targets[(size_t) i].area.toFloat();
+        const bool h = i == hover;
+        if (h)
+        {
+            g.setColour(colour.withAlpha(0.18f));
+            g.fillRoundedRectangle(a, 5.f);
+        }
+        g.setColour(colour.withAlpha(h ? 1.f : 0.55f));
+        g.drawRoundedRectangle(a.reduced(0.5f), 5.f, h ? 2.f : 1.f);
+    }
+
+    // banner
+    auto banner = juce::Rectangle<int>(0, 0, 520, 30).withCentre({ getWidth() / 2, 26 });
+    g.setColour(juce::Colour(0xff111317).withAlpha(0.95f));
+    g.fillRoundedRectangle(banner.toFloat(), 6.f);
+    g.setColour(colour);
+    g.drawRoundedRectangle(banner.toFloat().reduced(0.5f), 6.f, 1.2f);
+    g.setFont(juce::FontOptions(12.f, juce::Font::bold));
+    g.drawText(title, banner, juce::Justification::centred);
+}
+
+void MapOverlay::mouseMove(const juce::MouseEvent& e)
+{
+    const int h = targetAt(e.getPosition());
+    if (h != hover) { hover = h; repaint(); }
+    setMouseCursor(h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void MapOverlay::mouseDown(const juce::MouseEvent& e)
+{
+    const int i = targetAt(e.getPosition());
+    if (i >= 0) { if (onPick) onPick(targets[(size_t) i].modTarget); }
+    else if (onCancel) onCancel(); // a click on the MAP button, or anywhere else, cancels
+}
+
+bool MapOverlay::keyPressed(const juce::KeyPress& k)
+{
+    if (k == juce::KeyPress::escapeKey) { if (onCancel) onCancel(); return true; }
+    return false;
+}
+
+//==============================================================================
+CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcessorEditor(p), proc(p), view(p), latticeView(p),
       lfo1(p, 0, teal), lfo2(p, 1, juce::Colour(0xffff6fb5))
 {
     lnf.setColourScheme(juce::LookAndFeel_V4::getMidnightColourScheme());
@@ -328,8 +553,14 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     setLookAndFeel(&lnf);
 
     addAndMakeVisible(view);
+    addAndMakeVisible(latticeView);
     addAndMakeVisible(lfo1);
     addAndMakeVisible(lfo2);
+    lfo1.onMap = [this] { mapLfo == 0 ? endMap() : armMap(0); };
+    lfo2.onMap = [this] { mapLfo == 1 ? endMap() : armMap(1); };
+    addChildComponent(mapOverlay); // shown only while mapping, above everything
+    mapOverlay.onPick = [this](int t) { assignLfoTarget(mapLfo, t); endMap(); };
+    mapOverlay.onCancel = [this] { endMap(); };
 
     const auto& presets = crystalPresets();
     for (int i = 0; i < (int) presets.size(); ++i)
@@ -357,6 +588,20 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     addKnob("wahrate", "WAH RATE", "");
     addKnob("mix", "MIX", " %");
     addKnob("output", "OUTPUT", " dB");
+    // Spin liquid (Herbertsmithite)
+    for (auto [id, name, suffix] : { std::tuple { "liquid", "LIQUID", " %" }, { "gap", "GAP", " dB" },
+                                     { "exchange", "EXCHANGE J", "" }, { "lattice", "LATTICE", "" }, { "coherence", "COHERENCE", "" } })
+    {
+        auto& k = addKnob(id, name, suffix);
+        k.slider.setColour(juce::Slider::rotarySliderFillColourId, spinGreen);
+        k.slider.setColour(juce::Slider::thumbColourId, spinGreen);
+    }
+    knobs["liquid"]->slider.setDoubleClickReturnValue(true, 0.0);
+    knobs["liquid"]->slider.setTooltip("Spin liquid amount: the crystal's output runs through herbertsmithite's kagome lattice. 0 = off.");
+    knobs["gap"]->slider.setTooltip("Input level needed to break a singlet into two spinons.");
+    knobs["exchange"]->slider.setTooltip("How often the pairing moves (singlets resonate, spinons hop). Herbertsmithite: 14.4 Hz.");
+    knobs["lattice"]->slider.setTooltip("Root pitch of the 12 Cu sites. A spinon rings at its site's pitch.");
+    knobs["coherence"]->slider.setTooltip("How long the lattice rings (T60).");
 
     nukeButton.setClickingTogglesState(true);
     nukeButton.setColour(juce::TextButton::buttonColourId, panel);
@@ -404,7 +649,7 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     updateLowCutLook();
 
     refreshSidebar();
-    setSize(kSidebarWidth + 820 + kLowCutWidth, 780);
+    setSize(kSidebarWidth + 820 + kLowCutWidth, 890);
     startTimerHz(30);
 }
 
@@ -487,6 +732,104 @@ void CrystalShiftEditor::timerCallback()
         view.repaint();
         refreshSidebar();
         repaint(lowCutGraph);
+    }
+    latticeView.repaint();
+    const std::array<int, 2> t { p.lfo[0].target, p.lfo[1].target };
+    if (t != lastTargets) { lastTargets = t; repaint(); } // move the mapping badges
+}
+
+//==============================================================================
+// LFO map mode
+juce::Rectangle<int> CrystalShiftEditor::areaOf(juce::Component& c, juce::Component* label) const
+{
+    auto a = getLocalArea(c.getParentComponent(), c.getBounds());
+    if (label != nullptr) a = a.getUnion(getLocalArea(label->getParentComponent(), label->getBounds()));
+    return a.expanded(2);
+}
+
+std::vector<MapOverlay::Target> CrystalShiftEditor::mappableAreas(int lfo)
+{
+    using T = ssb::ModTarget;
+    std::vector<MapOverlay::Target> out;
+    static const std::pair<const char*, T> knobTargets[] = {
+        { "detune", T::Detune }, { "spread", T::Spread }, { "bandwidth", T::Bandwidth }, { "ifshift", T::IfShift },
+        { "poles", T::Poles }, { "ripple", T::Ripple }, { "drive", T::Drive }, { "feedback", T::Feedback },
+        { "color", T::Color }, { "comp", T::Comp }, { "wah", T::Wah }, { "wahrate", T::WahRate }, { "mix", T::Mix },
+        { "output", T::Output }, { "liquid", T::Liquid }, { "gap", T::Gap }, { "exchange", T::Exchange },
+        { "lattice", T::Lattice }, { "coherence", T::Coherence } };
+    for (auto [id, t] : knobTargets)
+        if (auto it = knobs.find(id); it != knobs.end()) out.push_back({ areaOf(it->second->slider, &it->second->label), (int) t });
+    static const std::pair<const char*, T> choiceTargets[] = { { "sideband", T::Sideband }, { "colorband", T::ColorBand }, { "ratio", T::Ratio } };
+    for (auto [id, t] : choiceTargets)
+        if (auto it = choices.find(id); it != choices.end()) out.push_back({ areaOf(it->second->box, &it->second->label), (int) t });
+    out.push_back({ areaOf(nukeButton, &nukeLabel), (int) T::Nuke });
+    out.push_back({ areaOf(lowCutButton), (int) T::LowCut });
+    out.push_back({ areaOf(lowCutKnob), (int) T::LowCutFreq });
+    out.push_back({ areaOf(hiCutButton), (int) T::HiCut });
+    out.push_back({ areaOf(hiCutKnob), (int) T::HiCutFreq });
+    // the other LFO's Rate and Depth (modulated modulation)
+    auto& other = lfo == 0 ? lfo2 : lfo1;
+    out.push_back({ areaOf(other.rateControl()), (int) T::OtherLfoRate });
+    out.push_back({ areaOf(other.depthControl()), (int) T::OtherLfoDepth });
+    return out;
+}
+
+void CrystalShiftEditor::armMap(int lfo)
+{
+    if (mapLfo >= 0) endMap();
+    mapLfo = lfo;
+    auto& lane = lfo == 0 ? lfo1 : lfo2;
+    lane.setArmed(true);
+    mapOverlay.targets = mappableAreas(lfo);
+    mapOverlay.keepVisible = areaOf(lane.mapButtonComponent());
+    mapOverlay.colour = lane.getColour();
+    mapOverlay.title = "LFO " + juce::String(lfo + 1) + ": click a control to modulate   (Esc cancels)";
+    mapOverlay.setBounds(getLocalBounds());
+    mapOverlay.setVisible(true);
+    mapOverlay.toFront(true);
+    mapOverlay.grabKeyboardFocus();
+}
+
+void CrystalShiftEditor::endMap()
+{
+    if (mapLfo < 0) return;
+    (mapLfo == 0 ? lfo1 : lfo2).setArmed(false);
+    mapLfo = -1;
+    mapOverlay.setVisible(false);
+}
+
+void CrystalShiftEditor::assignLfoTarget(int lfo, int modTarget)
+{
+    if (lfo < 0) return;
+    if (auto* prm = proc.apvts.getParameter("lfo" + juce::String(lfo + 1) + "target"))
+    {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost(prm->convertTo0to1((float) modTarget));
+        prm->endChangeGesture();
+    }
+}
+
+// A small numbered badge in the LFO's colour on every mapped control.
+void CrystalShiftEditor::paintOverChildren(juce::Graphics& g)
+{
+    for (int l = 0; l < 2; ++l)
+    {
+        const int t = (int) proc.apvts.getRawParameterValue("lfo" + juce::String(l + 1) + "target")->load();
+        if (t == 0) continue;
+        auto& lane = l == 0 ? lfo1 : lfo2;
+        for (const auto& m : mappableAreas(l))
+            if (m.modTarget == t)
+            {
+                const auto a = m.area.toFloat();
+                g.setColour(lane.getColour().withAlpha(0.5f));
+                g.drawRoundedRectangle(a.reduced(0.5f), 5.f, 1.f);
+                auto badge = juce::Rectangle<float>(16.f, 14.f).withPosition(a.getRight() - 17.f - 18.f * (float) l, a.getY() + 1.f);
+                g.setColour(lane.getColour());
+                g.fillRoundedRectangle(badge, 4.f);
+                g.setColour(juce::Colours::black);
+                g.setFont(juce::FontOptions(10.f, juce::Font::bold));
+                g.drawText(juce::String(l + 1), badge, juce::Justification::centred);
+            }
     }
 }
 
@@ -571,10 +914,20 @@ void CrystalShiftEditor::paint(juce::Graphics& g)
     g.setColour(textDim);
     g.setFont(12.f);
     g.drawText("SSB crystal-filter frequency shifter", x0 + 164, 10, 400, 24, juce::Justification::left);
+
+    // spin-liquid row title
+    g.setColour(spinGreen);
+    g.setFont(juce::FontOptions(12.f, juce::Font::bold));
+    g.drawText("SPIN LIQUID", spinTitle.withTrimmedTop(18).removeFromTop(18), juce::Justification::left);
+    g.setColour(textDim);
+    g.setFont(10.f);
+    g.drawFittedText("herbertsmithite's kagome lattice:\nloud input breaks singlets\ninto spinons that braid",
+                     spinTitle.withTrimmedTop(38).withTrimmedRight(8), juce::Justification::topLeft, 3);
 }
 
 void CrystalShiftEditor::resized()
 {
+    if (mapLfo >= 0) endMap();
     auto all = getLocalBounds();
     sidebarArea = all.removeFromLeft(kSidebarWidth);
     lowCutArea = all.removeFromRight(kLowCutWidth);
@@ -602,7 +955,12 @@ void CrystalShiftEditor::resized()
 
     auto r = all.reduced(14);
     r.removeFromTop(30);
-    view.setBounds(r.removeFromTop(160));
+    {
+        auto top = r.removeFromTop(160);
+        latticeView.setBounds(top.removeFromRight(260));
+        top.removeFromRight(8);
+        view.setBounds(top);
+    }
     r.removeFromTop(8);
 
     // LFO lanes along the bottom
@@ -610,6 +968,9 @@ void CrystalShiftEditor::resized()
     r.removeFromBottom(6);
     lfo1.setBounds(r.removeFromBottom(98));
     r.removeFromBottom(10);
+    auto spinRow = r.removeFromBottom(98);
+    spinTitle = spinRow.removeFromLeft(150);
+    r.removeFromBottom(12);
 
     dividers.clear();
     lfoBox = lfo1.getBounds().getUnion(lfo2.getBounds()).expanded(6);
@@ -628,6 +989,14 @@ void CrystalShiftEditor::resized()
     };
     auto hLine = [&](int y, int x0, int x1) { dividers.emplace_back((float) x0, (float) y + 0.5f, (float) x1, (float) y + 0.5f); };
     auto vLine = [&](int x, int y0, int y1) { dividers.emplace_back((float) x + 0.5f, (float) y0, (float) x + 0.5f, (float) y1); };
+
+    // Spin-liquid row, above the LFOs
+    {
+        hLine(spinTitle.getY() - 6, spinTitle.getX(), spinRow.getRight());
+        const int sw = spinRow.getWidth() / 5;
+        for (auto* id : { "liquid", "gap", "exchange", "lattice", "coherence" })
+            placeKnobIn(id, spinRow.removeFromLeft(sw), 200);
+    }
 
     // Row 1: the shifter and the crystal filter
     auto row1 = r.removeFromTop(108);

@@ -65,6 +65,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "hicut", 1 }, "Hi Cut", false));
     l.add(std::make_unique<APF>(juce::ParameterID { "hicutfreq", 1 }, "Hi Cut Freq", logRange(500.f, 20000.f), 20000.f, hz()));
 
+    // Spin liquid: herbertsmithite's kagome lattice. Liquid 0 = off (the default, on every preset but Herbertsmithite).
+    l.add(std::make_unique<APF>(juce::ParameterID { "liquid", 1 }, "Liquid", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "gap", 1 }, "Gap", Range(-60.f, 0.f, 0.1f), -30.f,
+                                juce::AudioParameterFloatAttributes().withLabel("dB")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "exchange", 1 }, "Exchange J", logRange(0.5f, 40.f), 2.f, hz()));
+    l.add(std::make_unique<APF>(juce::ParameterID { "lattice", 1 }, "Lattice", logRange(30.f, 1000.f), 110.f, hz()));
+    l.add(std::make_unique<APF>(juce::ParameterID { "coherence", 1 }, "Coherence", logRange(0.1f, 10.f), 1.5f,
+                                juce::AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) {
+                                    return v < 1.f ? juce::String((int) std::lround(v * 1000.f)) + " ms" : juce::String(v, 2) + " s"; })));
+
     // Two LFOs, modelled on Ableton's LFO device. Each has a Target that picks the
     // control it modulates; both start at OFF.
     const juce::StringArray waves { "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" };
@@ -130,6 +141,11 @@ ssb::Params CrystalShiftProcessor::readParams() const
     p.lowCutHz = v("lowcutfreq");
     p.hiCutOn = v("hicut") > 0.5;
     p.hiCutHz = v("hicutfreq");
+    p.liquid = v("liquid") / 100.0;
+    p.gapDb = v("gap");
+    p.exchangeHz = v("exchange");
+    p.latticeHz = v("lattice");
+    p.coherenceS = v("coherence");
     for (int n = 0; n < 2; ++n)
     {
         const juce::String id = "lfo" + juce::String(n + 1);

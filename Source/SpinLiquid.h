@@ -20,6 +20,23 @@
 //    another changes it.
 //  - When the energy falls below the gap, spinons that meet pair up again.
 //
+// Added from Savary & Balents, "Quantum spin liquids: a review" (Rep. Prog. Phys. 80,
+// 016502, 2017), which DMRG work puts kagome's ground state in the Z2 (toric-code) class:
+//  - Topological sector (sec. 2.1): on a torus a Z2 liquid has four ground states that no
+//    local measurement tells apart, set by the gauge flux through the torus's two holes
+//    (the Wilson loops). A spinon carried once around a hole picks up that sign.
+//  - Vison patterns: visons are the "m" particles. They exist only in pairs (the product
+//    of every hexagon's flux is +1), sit on hexagons, and are moved by flipping two bonds
+//    of a triangle. Moving a vison around a hole changes the sector, as in the review.
+//  - Temperature (sec. 2.6): above T = 0 a spin liquid has no sharp transition, only a
+//    crossover: thermally made, dilute quasiparticles. Spinon pairs appear with weight
+//    exp(-gap/T) and vison pairs with exp(-2 gap_v/T). Herbertsmithite's visons are
+//    thought to be anomalously cheap and slow (sec. 7.3.4, "shake-off" of spinons by m
+//    particles), so here the vison gap is lower than the spinon gap.
+//  - Defects (sec. 7.3.4): herbertsmithite's Cu/Zn swaps. A Zn on a kagome site leaves a
+//    non-magnetic hole: that site falls silent and leaves the pairing, and an odd number
+//    of holes always leaves one spinon unpaired.
+//
 // The feedback matrix is always (rotations on disjoint pairs) x diag(gain * polarity) with
 // |gain| < 1, so the network is stable whatever the pairing does.
 #pragma once
@@ -47,10 +64,47 @@ public:
     static constexpr int kHexes = kL * kL;
     static constexpr int kMaxSpinons = 4;
     static constexpr double kThetaMax = 0.78539816339744831; // pi/4: a maximally mixed pair
+    static constexpr int kTriangles = 2 * kL * kL;
+
+    // Geometric arrangements (choice parameters). Pattern 0 of each is the original model.
+    static constexpr int kVisonPatterns = 6;  // Pair, None, Row, Column, Crystal, Wide: see visonTargets()
+    static constexpr int kSectors = 4;        // flux through the torus's holes: none, x, y, both
+    static constexpr int kDefectPatterns = 6; // Zn holes in the kagome plane, see defectSites()
 
     struct Bond { int a, b, u; }; // u = Z2 gauge field on the bond (+1 / -1)
 
     KagomeLattice() { build(); seedCovering(); }
+
+    // Which hexagons hold a vison in each pattern (bit h = hexagon h). The count is always
+    // even: on a closed torus visons only come in pairs.
+    static unsigned visonTargets(int pattern)
+    {
+        switch (pattern)
+        {
+            case 1: return 0u;            // None: a clean RVB liquid
+            case 2: return 0b0011u;       // Row: a pair along a1
+            case 3: return 0b0101u;       // Column: a pair along a2
+            case 4: return 0b1111u;       // Crystal: a vison on every hexagon
+            case 5: return 0b1001u;       // Wide: the pair across the long diagonal
+            default: return 0b0110u;      // Pair: the original pair (a2 - a1)
+        }
+    }
+
+    // Which sites a Zn hole replaces, for each defect pattern. None of them sits on a corner
+    // shared by both of the default visons' hexagons (A00, A11): a hole there would let every
+    // spinon path dodge the pair, and nothing would braid.
+    static std::vector<int> defectSites(int pattern)
+    {
+        switch (pattern)
+        {
+            case 1: return { site(1, 0, 0), site(0, 1, 0) };                         // Pair, far apart
+            case 2: return { site(0, 0, 1), site(1, 0, 1), site(0, 1, 1) };          // Triangle: odd, so a lone spinon
+            case 3: return { site(0, 0, 1), site(0, 0, 2), site(1, 1, 1), site(1, 1, 2) }; // Line wrapping the torus
+            case 4: return { site(0, 0, 1), site(1, 0, 1), site(0, 1, 1), site(1, 1, 1) }; // Sublattice B
+            case 5: return { site(1, 0, 0), site(1, 0, 1), site(1, 0, 2) };          // Cluster: a whole triangle, a lone spinon
+            default: return {};                                                        // None
+        }
+    }
 
     static int site(int x, int y, int s)
     {
@@ -81,6 +135,79 @@ public:
     bool adjacent(int a, int b) const { return bondIdx[(size_t) a][(size_t) b] >= 0; }
     int gauge(int a, int b) const { return bonds_[(size_t) bondIdx[(size_t) a][(size_t) b]].u; }
     const std::array<int, 6>& hexagon(int h) const { return hex[(size_t) h]; }
+    const std::array<int, 3>& triangle(int t) const { return tri[(size_t) t]; }
+
+    // Gauge flux through one of the torus's holes (dir 0 = along a1, 1 = along a2), measured
+    // on a fixed loop. With the visons fixed, these two signs label the four topological sectors.
+    int wilson(int dir) const
+    {
+        const auto& L = dir == 0 ? loopX : loopY;
+        int w = 1;
+        for (int k = 0; k < 4; ++k) w *= gauge(L[(size_t) k], L[(size_t) ((k + 1) % 4)]);
+        return w;
+    }
+    int visons() const
+    {
+        int n = 0;
+        for (int h = 0; h < kHexes; ++h) n += flux(h) < 0;
+        return n;
+    }
+
+    // Set the gauge field: visons on the pattern's hexagons, every triangle +1, and the
+    // sector's flux through the holes flipped (sector bit 0 = x, bit 1 = y). Pattern 0 with
+    // sector 0 is exactly the original gauge. Returns false if no gauge satisfies it.
+    bool setGauge(int pattern, int sector)
+    {
+        std::uint32_t base = 0;
+        if (pattern <= 0 || pattern >= kVisonPatterns) base = legacyGauge;
+        else if (! solveGauge(visonTargets(pattern), 0, 0, base)) return false;
+        std::uint32_t sec = 0;
+        if ((sector & 3) != 0 && ! solveGauge(0u, sector & 1, (sector >> 1) & 1, sec)) return false;
+        const std::uint32_t bits = base ^ sec;
+        for (int b = 0; b < kBonds; ++b) bonds_[(size_t) b].u = ((bits >> b) & 1u) ? -1 : 1;
+        return true;
+    }
+
+    // Replace the pattern's sites with Zn holes and start again from a fresh pairing.
+    void setDefects(int pattern)
+    {
+        vacant_.fill(false);
+        for (int i : defectSites(pattern)) vacant_[(size_t) i] = true;
+        stage = Stage::Idle;
+        seedCovering();
+    }
+    bool vacant(int i) const { return vacant_[(size_t) i]; }
+    int holes() const
+    {
+        int n = 0;
+        for (bool v : vacant_) n += v;
+        return n;
+    }
+
+    // One vison move: flip two bonds of a triangle that border different hexagons. If one
+    // of those hexagons holds a vison it hops to the other; if both do they annihilate; if
+    // neither does a new pair is made, accepted with probability pCreate (thermal).
+    // Returns true if the gauge changed.
+    bool visonMove(double u01a, double u01b, double pCreate)
+    {
+        struct C { int b1, b2; };
+        std::array<C, kTriangles * 3> cand {};
+        int nc = 0;
+        for (int t = 0; t < kTriangles; ++t)
+            for (int k = 0; k < 3; ++k)
+            {
+                const int b1 = bondIdx[(size_t) tri[(size_t) t][(size_t) k]][(size_t) tri[(size_t) t][(size_t) ((k + 1) % 3)]];
+                const int b2 = bondIdx[(size_t) tri[(size_t) t][(size_t) ((k + 1) % 3)]][(size_t) tri[(size_t) t][(size_t) ((k + 2) % 3)]];
+                if (bondHex[(size_t) b1] != bondHex[(size_t) b2]) cand[(size_t) nc++] = { b1, b2 };
+            }
+        if (nc == 0) return false;
+        const C c = cand[(size_t) std::min(nc - 1, (int) (u01a * nc))];
+        const int v1 = flux(bondHex[(size_t) c.b1]) < 0, v2 = flux(bondHex[(size_t) c.b2]) < 0;
+        if (v1 + v2 == 0 && u01b >= pCreate) return false;
+        bonds_[(size_t) c.b1].u = -bonds_[(size_t) c.b1].u;
+        bonds_[(size_t) c.b2].u = -bonds_[(size_t) c.b2].u;
+        return true;
+    }
 
     // Product of the gauge field around a hexagon: -1 = a vison sits there.
     int flux(int h) const
@@ -98,25 +225,27 @@ public:
     int spinons() const
     {
         int n = 0;
-        for (int p : partner_) n += p < 0;
+        for (int i = 0; i < kSites; ++i) n += partner_[(size_t) i] < 0 && ! vacant_[(size_t) i];
         return n;
     }
     bool busy() const { return stage != Stage::Idle; }
 
-    // Begin one move. overGapDb = input energy minus the gap (dB). Returns false if
+    // Begin one move. overGapDb = input energy minus the gap (dB). pThermal = chance that
+    // heat alone breaks a singlet (exp(-gap/T)), tested against u01c. Returns false if
     // nothing could move (the move then waits for the next tick).
-    bool startMove(double overGapDb, double u01a, double u01b)
+    bool startMove(double overGapDb, double u01a, double u01b, double pThermal = 0.0, double u01c = 1.0)
     {
         if (busy()) return false;
         mv = Move {};
         const int n = spinons();
         const bool excited = overGapDb > 0.0;
+        const bool thermal = ! excited && u01c < pThermal;
         const double pBreak = std::clamp(overGapDb / 12.0, 0.2, 1.0);
 
-        if (excited && n < kMaxSpinons && u01a < pBreak) return planBreak(u01b);
+        if (n < kMaxSpinons && ((excited && u01a < pBreak) || thermal)) return planBreak(u01b);
         if (n > 0)
         {
-            if (! excited && planRecombine(u01b)) return true;
+            if (! excited && ! thermal && planRecombine(u01b)) return true;
             if (planHop(u01b)) return true;
         }
         return planResonance(u01b);
@@ -161,9 +290,9 @@ public:
         for (int i = 0; i < kSites; ++i)
         {
             const int p = partner_[(size_t) i];
-            if (p >= 0 && (partner_[(size_t) p] != i || ! adjacent(i, p))) return false;
+            if (p >= 0 && (partner_[(size_t) p] != i || ! adjacent(i, p) || vacant_[(size_t) i])) return false;
         }
-        return spinons() % 2 == 0;
+        return spinons() % 2 == (kSites - holes()) % 2;
     }
 
     // For tests: move a spinon from s across the bonds s-n and n-m (as a hop does) and
@@ -208,11 +337,66 @@ private:
             for (int x = 0; x < kL; ++x)
                 hex[(size_t) (y * kL + x)] = { site(x, y, 1), site(x + 1, y, 0), site(x + 1, y, 2),
                                                site(x, y + 1, 1), site(x, y + 1, 0), site(x, y, 2) };
+        for (int y = 0; y < kL; ++y)
+            for (int x = 0; x < kL; ++x)
+            {
+                const int c = y * kL + x;
+                tri[(size_t) (2 * c)] = { site(x, y, 0), site(x, y, 1), site(x, y, 2) };              // up
+                tri[(size_t) (2 * c + 1)] = { site(x, y, 0), site(x - 1, y, 1), site(x, y - 1, 2) }; // down
+            }
+        bondHex.fill(-1);
+        for (int h = 0; h < kHexes; ++h)
+            for (int k = 0; k < 6; ++k)
+                bondHex[(size_t) bondIdx[(size_t) hex[(size_t) h][(size_t) k]][(size_t) hex[(size_t) h][(size_t) ((k + 1) % 6)]]] = h;
+        loopX = { site(0, 0, 0), site(0, 0, 1), site(1, 0, 0), site(1, 0, 1) };
+        loopY = { site(0, 0, 0), site(0, 0, 2), site(0, 1, 0), site(0, 1, 2) };
+
         // Two visons: flip the gauge on two bonds of the up triangle in cell (0,0). Each
         // bond belongs to one hexagon, so those two hexagons get flux -1 and the triangle
         // (two flips) stays +1. The flipped bonds are the "string" between the visons.
         bonds_[(size_t) bondIdx[(size_t) site(0, 0, 0)][(size_t) site(0, 0, 1)]].u = -1;
         bonds_[(size_t) bondIdx[(size_t) site(0, 0, 0)][(size_t) site(0, 0, 2)]].u = -1;
+        legacyGauge = 0;
+        for (int b = 0; b < kBonds; ++b)
+            if (bonds_[(size_t) b].u < 0) legacyGauge |= 1u << b;
+    }
+
+    // Solve for a gauge field over GF(2) (bit b set = bond b is -1): hexagon fluxes as
+    // `visonBits`, every triangle +1, Wilson loops wx, wy (1 = flux -1). Gaussian elimination
+    // on 24 unknowns; free bonds are left +1.
+    bool solveGauge(unsigned visonBits, int wx, int wy, std::uint32_t& out) const
+    {
+        std::vector<std::uint32_t> rows; // bits 0..23 = bonds, bit 24 = right-hand side
+        auto cycleRow = [&](const int* v, int len, int rhs) {
+            std::uint32_t r = rhs ? (1u << kBonds) : 0u;
+            for (int k = 0; k < len; ++k) r ^= 1u << bondIdx[(size_t) v[k]][(size_t) v[(k + 1) % len]];
+            rows.push_back(r);
+        };
+        for (int h = 0; h < kHexes; ++h) cycleRow(hex[(size_t) h].data(), 6, (visonBits >> h) & 1u);
+        for (int t = 0; t < kTriangles; ++t) cycleRow(tri[(size_t) t].data(), 3, 0);
+        cycleRow(loopX.data(), 4, wx);
+        cycleRow(loopY.data(), 4, wy);
+
+        std::array<int, kBonds> pivotRow {};
+        pivotRow.fill(-1);
+        int rank = 0;
+        for (int col = 0; col < kBonds && rank < (int) rows.size(); ++col)
+        {
+            int p = -1;
+            for (int r = rank; r < (int) rows.size(); ++r)
+                if ((rows[(size_t) r] >> col) & 1u) { p = r; break; }
+            if (p < 0) continue;
+            std::swap(rows[(size_t) rank], rows[(size_t) p]);
+            for (int r = 0; r < (int) rows.size(); ++r)
+                if (r != rank && ((rows[(size_t) r] >> col) & 1u)) rows[(size_t) r] ^= rows[(size_t) rank];
+            pivotRow[(size_t) col] = rank++;
+        }
+        for (int r = rank; r < (int) rows.size(); ++r)
+            if (rows[(size_t) r] != 0u) return false; // 0 = 1: inconsistent
+        out = 0;
+        for (int col = 0; col < kBonds; ++col)
+            if (pivotRow[(size_t) col] >= 0 && ((rows[(size_t) pivotRow[(size_t) col]] >> kBonds) & 1u)) out |= 1u << col;
+        return true;
     }
 
     // Any perfect matching to start from (backtracking; 12 sites is instant).
@@ -221,22 +405,22 @@ private:
         partner_.fill(-1);
         phase_.fill(1);
         theta_.fill(0.0);
-        match(0);
+        match(0, (kSites - holes()) % 2); // an odd number of magnetic sites leaves one spinon
         for (int i = 0; i < kSites; ++i)
             if (partner_[(size_t) i] >= 0) theta_[(size_t) i] = kThetaMax;
     }
-    bool match(int i)
+    bool match(int i, int skips)
     {
-        while (i < kSites && partner_[(size_t) i] >= 0) ++i;
-        if (i >= kSites) return true;
+        while (i < kSites && (partner_[(size_t) i] >= 0 || vacant_[(size_t) i])) ++i;
+        if (i >= kSites) return skips == 0;
         for (int n : nbr[(size_t) i])
-            if (partner_[(size_t) n] < 0)
+            if (partner_[(size_t) n] < 0 && ! vacant_[(size_t) n])
             {
                 partner_[(size_t) i] = n; partner_[(size_t) n] = i;
-                if (match(i + 1)) return true;
+                if (match(i + 1, skips)) return true;
                 partner_[(size_t) i] = partner_[(size_t) n] = -1;
             }
-        return false;
+        return skips > 0 && match(i + 1, skips - 1); // leave i unpaired
     }
 
     bool planBreak(double u)
@@ -259,7 +443,7 @@ private:
         std::array<std::pair<int, int>, kBonds> cand {};
         int nc = 0;
         for (const auto& b : bonds_)
-            if (partner_[(size_t) b.a] < 0 && partner_[(size_t) b.b] < 0) cand[(size_t) nc++] = { b.a, b.b };
+            if (partner_[(size_t) b.a] < 0 && partner_[(size_t) b.b] < 0 && ! vacant_[(size_t) b.a] && ! vacant_[(size_t) b.b]) cand[(size_t) nc++] = { b.a, b.b };
         if (nc == 0) return false;
         mv.add[0] = cand[(size_t) std::min(nc - 1, (int) (u * nc))];
         mv.nAdd = 1;
@@ -270,10 +454,10 @@ private:
     bool planHop(double u)
     {
         struct H { int s, n, m; };
-        std::array<H, kMaxSpinons * 4> cand {};
+        std::array<H, kSites * 4> cand {};
         int nc = 0;
         for (int s = 0; s < kSites; ++s)
-            if (partner_[(size_t) s] < 0)
+            if (partner_[(size_t) s] < 0 && ! vacant_[(size_t) s])
                 for (int n : nbr[(size_t) s])
                     if (partner_[(size_t) n] >= 0 && nc < (int) cand.size())
                         cand[(size_t) nc++] = { s, n, partner_[(size_t) n] };
@@ -351,6 +535,11 @@ private:
     std::array<std::array<int, kSites>, kSites> bondIdx {};
     std::array<std::array<int, 4>, kSites> nbr {};
     std::array<std::array<int, 6>, kHexes> hex {};
+    std::array<std::array<int, 3>, kTriangles> tri {};
+    std::array<int, kBonds> bondHex {};
+    std::array<int, 4> loopX {}, loopY {};
+    std::uint32_t legacyGauge = 0;
+    std::array<bool, kSites> vacant_ {};
 
     std::array<int, kSites> partner_ {};
     std::array<int, kSites> phase_ {};
@@ -369,6 +558,11 @@ class SpinLiquid
 public:
     static constexpr int kSites = KagomeLattice::kSites;
     static constexpr double kMinLatticeHz = 30.0;
+    // Gaps, in kelvin, for Temperature. Spinons: the ~10 K spin gap a single-crystal NMR
+    // study reported in herbertsmithite's kagome planes (review ref. [304]). Visons: lower,
+    // since herbertsmithite's m particles are thought to be anomalously cheap (ref. [302]).
+    static constexpr double kSpinonGapK = 10.0;
+    static constexpr double kVisonGapK = 2.0;
 
     struct Settings
     {
@@ -376,6 +570,11 @@ public:
         double exchangeHz = 2.0;   // J: how often the pairing moves (mean rate of moves)
         double latticeHz = 110.0;  // root pitch of the site chord
         double coherenceS = 1.5;   // T60 of the lines
+        double temperatureK = 0.0; // thermal spinon/vison pairs (0 = the ground state)
+        double visonHopHz = 0.0;   // how often visons move (0 = pinned where the pattern put them)
+        int visons = 0;            // vison pattern (KagomeLattice::visonTargets)
+        int sector = 0;            // topological sector: flux through the torus's holes
+        int defects = 0;           // Zn-hole pattern (KagomeLattice::defectSites)
     };
 
     // Pitch of each site relative to the Lattice root: a major triad per unit cell
@@ -420,7 +619,10 @@ public:
     {
         for (auto& b : buf) std::fill(b.begin(), b.end(), 0.0);
         lattice = KagomeLattice {};
+        appliedVisons = appliedSector = appliedDefects = 0; // a fresh lattice is pattern 0
         rng = 0x2545F491u;
+        vwait = 0.0;
+        activeC.fill(1.0);
         writePos = 0;
         env = 0.0;
         wait = 0.0;
@@ -437,15 +639,45 @@ public:
         env += (energy > env ? envAtk : envRel) * (energy - env);
         envDb = 20.0 * std::log10(env + 1e-9);
 
-        // 2. The lattice moves at random times, at a mean rate of J per second.
+        // 1b. Geometry: vison pattern / sector and Zn holes, when they change.
+        if (s.visons != appliedVisons || s.sector != appliedSector)
+        {
+            lattice.setGauge(s.visons, s.sector);
+            appliedVisons = s.visons;
+            appliedSector = s.sector;
+        }
+        if (s.defects != appliedDefects)
+        {
+            lattice.setDefects(s.defects);
+            appliedDefects = s.defects;
+        }
+
+        // 2. The lattice moves at random times, at a mean rate of J per second. Above
+        //    T = 0, heat alone breaks singlets with weight exp(-gap/T).
         const double J = std::clamp(s.exchangeHz, 0.05, 100.0);
+        const double T = std::max(0.0, s.temperatureK);
         if (! lattice.busy())
         {
             wait -= 1.0;
             if (wait <= 0.0)
             {
-                lattice.startMove(envDb - s.gapDb, uniform(), uniform());
+                const double ua = uniform(), ub = uniform();
+                if (T > 0.0) lattice.startMove(envDb - s.gapDb, ua, ub, std::exp(-kSpinonGapK / T), uniform());
+                else lattice.startMove(envDb - s.gapDb, ua, ub);
                 wait = std::max(1.0, -std::log(1.0 - uniform()) * fs / J);
+            }
+        }
+
+        // 2b. Visons move on their own clock (they're a separate particle, with their own
+        //     dynamics); heat makes new pairs with weight exp(-2 gap_v / T).
+        if (s.visonHopHz > 0.0)
+        {
+            vwait -= 1.0;
+            if (vwait <= 0.0)
+            {
+                const double pCreate = T > 0.0 ? std::exp(-2.0 * kVisonGapK / T) : 0.0;
+                lattice.visonMove(uniform(), uniform(), pCreate);
+                vwait = std::max(1.0, -std::log(1.0 - uniform()) * fs / std::min(s.visonHopHz, 200.0));
             }
         }
         const double rampS = std::min(0.020, 0.25 / J);
@@ -465,6 +697,8 @@ public:
                 inGain[(size_t) i] = std::sqrt(1.0 - gain[(size_t) i] * gain[(size_t) i]);
             }
             makeup = std::pow(10.0, std::clamp(6.6 + 1.25 * std::log2(t60 / 1.5), 3.0, 12.0) / 20.0);
+            // Fewer magnetic sites ring quieter: keep the level, as sqrt(sites / magnetic sites).
+            holeGain = std::sqrt((double) kSites / std::max(1, kSites - lattice.holes()));
             if (! primed) { lenC = lenT; primed = true; }
         }
 
@@ -488,6 +722,9 @@ public:
         {
             const double target = lattice.partner(i) < 0 ? (double) lattice.phase(i) : 1.0;
             sg[(size_t) i] += signSmooth * (target - sg[(size_t) i]);
+            // A Zn hole is non-magnetic: its line fades out of the network.
+            activeC[(size_t) i] += signSmooth * ((lattice.vacant(i) ? 0.0 : 1.0) - activeC[(size_t) i]);
+            o[(size_t) i] *= activeC[(size_t) i];
             v[(size_t) i] = o[(size_t) i] * gain[(size_t) i] * sg[(size_t) i];
         }
         for (int i = 0; i < kSites; ++i)
@@ -506,7 +743,7 @@ public:
         double L = 0.0, R = 0.0;
         for (int i = 0; i < kSites; ++i)
         {
-            double w = v[(size_t) i] + inGain[(size_t) i] * inj[(size_t) i] * in;
+            double w = v[(size_t) i] + activeC[(size_t) i] * inGain[(size_t) i] * inj[(size_t) i] * in;
             if (! std::isfinite(w)) w = 0.0;
             buf[(size_t) i][(size_t) writePos] = w;
             L += panL[(size_t) i] * o[(size_t) i];
@@ -515,7 +752,7 @@ public:
         if (++writePos >= bufLen) writePos = 0;
         // 1/sqrt(6) (half the sites per side), plus make-up for the high-frequency damping
         // the interpolated reads add on every pass (more passes at longer Coherence).
-        const double norm = 0.40824829046386 * makeup;
+        const double norm = 0.40824829046386 * makeup * holeGain;
         L = 1.5 * std::tanh(L * norm / 1.5);
         R = 1.5 * std::tanh(R * norm / 1.5);
         return { L, R };
@@ -531,7 +768,13 @@ public:
             uiPartner[(size_t) i].store((std::int8_t) lattice.partner(i));
             uiPhase[(size_t) i].store((std::int8_t) lattice.phase(i));
             uiTheta[(size_t) i].store((float) lattice.theta(i));
+            uiVacant[(size_t) i].store(lattice.vacant(i));
         }
+        unsigned f = 0;
+        for (int h = 0; h < KagomeLattice::kHexes; ++h)
+            if (lattice.flux(h) < 0) f |= 1u << h;
+        uiFlux.store(f);
+        uiWilson.store((lattice.wilson(0) < 0 ? 1 : 0) | (lattice.wilson(1) < 0 ? 2 : 0));
         uiBraids.store((int) lattice.braids());
         uiEnvDb.store((float) envDb);
     }
@@ -540,6 +783,9 @@ public:
     float uiThetaOf(int i) const { return uiTheta[(size_t) i].load(); }
     int uiBraidCount() const { return uiBraids.load(); }
     float uiEnergyDb() const { return uiEnvDb.load(); }
+    bool uiVacantAt(int i) const { return uiVacant[(size_t) i].load(); }
+    bool uiVisonAt(int h) const { return (uiFlux.load() >> h) & 1u; }
+    int uiSector() const { return uiWilson.load(); } // bit 0: flux through x hole, bit 1: y
 
 private:
     double uniform()
@@ -556,13 +802,18 @@ private:
     std::uint32_t rng = 0x2545F491u;
     int writePos = 0, counter = 0;
     bool primed = false;
-    double env = 0.0, envDb = -180.0, wait = 0.0, makeup = 1.0;
+    double env = 0.0, envDb = -180.0, wait = 0.0, vwait = 0.0, makeup = 1.0, holeGain = 1.0;
+    std::array<double, kSites> activeC {};
+    int appliedVisons = 0, appliedSector = 0, appliedDefects = 0;
     double envAtk = 0.1, envRel = 0.001, lenSmooth = 0.001, signSmooth = 0.001;
 
     std::array<std::atomic<std::int8_t>, kSites> uiPartner {}, uiPhase {};
     std::array<std::atomic<float>, kSites> uiTheta {};
     std::atomic<int> uiBraids { 0 };
     std::atomic<float> uiEnvDb { -180.f };
+    std::array<std::atomic<bool>, kSites> uiVacant {};
+    std::atomic<unsigned> uiFlux { 0b0110u };
+    std::atomic<int> uiWilson { 0 };
 };
 
 } // namespace ssb

@@ -242,6 +242,11 @@ struct Params
     double exchangeHz = 2.0;   // J: 0.5..40
     double latticeHz = 110.0;  // 30..1000
     double coherenceS = 1.5;   // 0.1..10
+    double temperatureK = 0.0; // 0..40 K: thermal spinon / vison pairs
+    double visonHopHz = 0.0;   // 0..8: how often visons move
+    int visons = 0;            // vison pattern (KagomeLattice::visonTargets)
+    int sector = 0;            // topological sector (flux through the torus's holes)
+    int defects = 0;           // Zn-hole pattern (KagomeLattice::defectSites)
 };
 
 //==============================================================================
@@ -503,6 +508,11 @@ public:
                 ss.exchangeHz = modded(ModTarget::Exchange, kRangeExchange, target.exchangeHz);
                 ss.latticeHz = modded(ModTarget::Lattice, kRangeLattice, target.latticeHz);
                 ss.coherenceS = modded(ModTarget::Coherence, kRangeCoherence, target.coherenceS);
+                ss.temperatureK = modded(ModTarget::Temperature, kRangeTemperature, target.temperatureK);
+                ss.visonHopHz = modded(ModTarget::VisonHop, kRangeVisonHop, target.visonHopHz);
+                ss.visons = target.visons;
+                ss.sector = target.sector;
+                ss.defects = target.defects;
                 double in = 0.0, energy = 0.0;
                 for (int c = 0; c < numChannels; ++c)
                 {
@@ -716,6 +726,8 @@ private:
     static constexpr ModRange kRangeExchange { ModRange::Log, 0.5, 40.0 };
     static constexpr ModRange kRangeLattice { ModRange::Log, 30.0, 1000.0 };
     static constexpr ModRange kRangeCoherence { ModRange::Log, 0.1, 10.0 };
+    static constexpr ModRange kRangeTemperature { ModRange::Lin, 0.0, 40.0 };
+    static constexpr ModRange kRangeVisonHop { ModRange::Skew, 0.0, 8.0, 0.4 };
 
     double fs = 48000.0;
     double smoothCoef = 0.001, geomCoef = 0.01;

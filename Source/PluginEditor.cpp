@@ -63,9 +63,11 @@ void LatticeView::paint(juce::Graphics& g)
     g.reduceClipRegion(plot.expanded(4.f).toNearestInt());
     const float alpha = on ? 1.f : 0.35f;
 
-    // visons: hexagons with flux -1
+    // visons: hexagons with flux -1 (live: they can hop, annihilate and pair up)
+    int visons = 0;
+    for (int h = 0; h < K::kHexes; ++h) visons += sl.uiVisonAt(h);
     for (int h = 0; h < K::kHexes; ++h)
-        if (topo.flux(h) < 0)
+        if (sl.uiVisonAt(h))
             for (auto [ix, iy] : images)
             {
                 double cx, cy; K::hexCentre(h, cx, cy);
@@ -104,14 +106,22 @@ void LatticeView::paint(juce::Graphics& g)
     int spinons = 0;
     for (int i = 0; i < K::kSites; ++i)
     {
-        const bool isSpinon = sl.uiPartnerOf(i) < 0;
+        const bool hole = sl.uiVacantAt(i);
+        const bool isSpinon = sl.uiPartnerOf(i) < 0 && ! hole;
         spinons += isSpinon;
         const auto col = sl.uiPhaseOf(i) < 0 ? spinFlip : teal;
         auto [x, y] = pos(i);
         for (auto [ix, iy] : images)
         {
             const auto c = pt(x + ix, y + iy);
-            if (isSpinon)
+            if (hole) // Zn: non-magnetic, out of the lattice
+            {
+                g.setColour(bg.withAlpha(alpha));
+                g.fillEllipse(juce::Rectangle<float>(rad * 2.8f, rad * 2.8f).withCentre(c));
+                g.setColour(textDim.withAlpha(alpha));
+                g.drawEllipse(juce::Rectangle<float>(rad * 2.8f, rad * 2.8f).withCentre(c), 1.2f);
+            }
+            else if (isSpinon)
             {
                 g.setColour(col.withAlpha(0.25f * alpha));
                 g.fillEllipse(juce::Rectangle<float>(rad * 5.f, rad * 5.f).withCentre(c));
@@ -130,8 +140,11 @@ void LatticeView::paint(juce::Graphics& g)
     g.setColour(textDim);
     g.setFont(10.f);
     const float e = sl.uiEnergyDb();
-    juce::String info = on ? "spinons " + juce::String(spinons) + "   braids " + juce::String(sl.uiBraidCount())
-                                 + "   energy " + (e > pr.gapDb ? "above" : "below") + " gap"
+    const int sec = sl.uiSector();
+    juce::String info = on ? "spinons " + juce::String(spinons) + "  visons " + juce::String(visons)
+                                 + "  braids " + juce::String(sl.uiBraidCount())
+                                 + "  " + (e > pr.gapDb ? "above" : "below") + " gap"
+                                 + "  W " + (sec & 1 ? "-" : "+") + (sec & 2 ? "-" : "+")
                            : juce::String("LIQUID OFF");
     g.drawText(info, r.reduced(8.f, 4.f).toNearestInt(), juce::Justification::bottomLeft);
 }
@@ -590,7 +603,8 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     addKnob("output", "OUTPUT", " dB");
     // Spin liquid (Herbertsmithite)
     for (auto [id, name, suffix] : { std::tuple { "liquid", "LIQUID", " %" }, { "gap", "GAP", " dB" },
-                                     { "exchange", "EXCHANGE J", "" }, { "lattice", "LATTICE", "" }, { "coherence", "COHERENCE", "" } })
+                                     { "exchange", "EXCHANGE J", "" }, { "lattice", "LATTICE", "" }, { "coherence", "COHERENCE", "" },
+                                     { "temperature", "TEMP", " K" }, { "visonhop", "VISON HOP", "" } })
     {
         auto& k = addKnob(id, name, suffix);
         k.slider.setColour(juce::Slider::rotarySliderFillColourId, spinGreen);
@@ -602,6 +616,35 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     knobs["exchange"]->slider.setTooltip("How often the pairing moves (singlets resonate, spinons hop). Herbertsmithite: 14.4 Hz.");
     knobs["lattice"]->slider.setTooltip("Root pitch of the 12 Cu sites. A spinon rings at its site's pitch.");
     knobs["coherence"]->slider.setTooltip("How long the lattice rings (T60).");
+    knobs["temperature"]->slider.setTooltip("Heat. Singlets break on their own with weight exp(-10 K / T) and vison pairs "
+                                            "appear with exp(-4 K / T). No phase transition: a smooth crossover.");
+    knobs["temperature"]->slider.setDoubleClickReturnValue(true, 0.0);
+    knobs["visonhop"]->slider.setTooltip("How often visons move. They hop between hexagons, two that meet annihilate, "
+                                         "and one that laps the torus changes the topological sector. 0 = pinned.");
+    knobs["visonhop"]->slider.setDoubleClickReturnValue(true, 0.0);
+    for (auto [id, name] : { std::pair { "visons", "VISONS" }, { "sector", "SECTOR" }, { "defects", "ZN DEFECTS" } })
+    {
+        auto& c = addChoice(id, name);
+        c.label.setJustificationType(juce::Justification::centredLeft);
+    }
+    choices["visons"]->box.setTooltip("Where the visons sit (shaded hexagons). A spinon carried round one flips its phase.");
+    choices["sector"]->box.setTooltip("Topological sector: gauge flux through the torus's two holes. Four ground states "
+                                      "no local measurement can tell apart; a spinon only hears it by lapping the torus.");
+    choices["defects"]->box.setTooltip("Zn on copper sites: those sites go silent and leave the pairing. "
+                                       "An odd number of holes always leaves one spinon unpaired.");
+
+    // Arrangements: presets for the spin liquid alone.
+    arrangementBox.setTextWhenNothingSelected("Arrangement...");
+    arrangementBox.setTooltip("Spin-liquid arrangements: geometric vison, sector and Zn patterns. Changes the spin liquid only.");
+    {
+        const auto& list = spinArrangements();
+        for (int i = 0; i < (int) list.size(); ++i) arrangementBox.addItem(list[(size_t) i].name, i + 1);
+    }
+    arrangementBox.onChange = [this] {
+        const int id = arrangementBox.getSelectedId();
+        if (id > 0 && id - 1 != proc.matchingArrangement()) proc.applyArrangement(id - 1);
+    };
+    addAndMakeVisible(arrangementBox);
 
     nukeButton.setClickingTogglesState(true);
     nukeButton.setColour(juce::TextButton::buttonColourId, panel);
@@ -649,7 +692,7 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     updateLowCutLook();
 
     refreshSidebar();
-    setSize(kSidebarWidth + 820 + kLowCutWidth, 890);
+    setSize(kSidebarWidth + 900 + kLowCutWidth, 890);
     startTimerHz(30);
 }
 
@@ -734,6 +777,12 @@ void CrystalShiftEditor::timerCallback()
         repaint(lowCutGraph);
     }
     latticeView.repaint();
+    if (const int a = proc.matchingArrangement(); a != lastArrangement)
+    {
+        lastArrangement = a;
+        arrangementBox.setSelectedId(a + 1, juce::dontSendNotification);
+        if (a >= 0) arrangementBox.setTooltip(spinArrangements()[(size_t) a].description);
+    }
     const std::array<int, 2> t { p.lfo[0].target, p.lfo[1].target };
     if (t != lastTargets) { lastTargets = t; repaint(); } // move the mapping badges
 }
@@ -756,7 +805,8 @@ std::vector<MapOverlay::Target> CrystalShiftEditor::mappableAreas(int lfo)
         { "poles", T::Poles }, { "ripple", T::Ripple }, { "drive", T::Drive }, { "feedback", T::Feedback },
         { "color", T::Color }, { "comp", T::Comp }, { "wah", T::Wah }, { "wahrate", T::WahRate }, { "mix", T::Mix },
         { "output", T::Output }, { "liquid", T::Liquid }, { "gap", T::Gap }, { "exchange", T::Exchange },
-        { "lattice", T::Lattice }, { "coherence", T::Coherence } };
+        { "lattice", T::Lattice }, { "coherence", T::Coherence }, { "temperature", T::Temperature },
+        { "visonhop", T::VisonHop } };
     for (auto [id, t] : knobTargets)
         if (auto it = knobs.find(id); it != knobs.end()) out.push_back({ areaOf(it->second->slider, &it->second->label), (int) t });
     static const std::pair<const char*, T> choiceTargets[] = { { "sideband", T::Sideband }, { "colorband", T::ColorBand }, { "ratio", T::Ratio } };
@@ -921,8 +971,7 @@ void CrystalShiftEditor::paint(juce::Graphics& g)
     g.drawText("SPIN LIQUID", spinTitle.withTrimmedTop(18).removeFromTop(18), juce::Justification::left);
     g.setColour(textDim);
     g.setFont(10.f);
-    g.drawFittedText("herbertsmithite's kagome lattice:\nloud input breaks singlets\ninto spinons that braid",
-                     spinTitle.withTrimmedTop(38).withTrimmedRight(8), juce::Justification::topLeft, 3);
+    g.drawText("herbertsmithite's kagome lattice", spinTitle.withTrimmedTop(34).removeFromTop(14), juce::Justification::left);
 }
 
 void CrystalShiftEditor::resized()
@@ -993,8 +1042,21 @@ void CrystalShiftEditor::resized()
     // Spin-liquid row, above the LFOs
     {
         hLine(spinTitle.getY() - 6, spinTitle.getX(), spinRow.getRight());
-        const int sw = spinRow.getWidth() / 5;
-        for (auto* id : { "liquid", "gap", "exchange", "lattice", "coherence" })
+        arrangementBox.setBounds(spinTitle.getX(), spinTitle.getY() + 54, spinTitle.getWidth() - 12, 26);
+        // geometry choices, stacked on the right: label left, menu right
+        auto geo = spinRow.removeFromRight(196);
+        vLine(geo.getX() - 4, geo.getY() + 4, geo.getBottom() - 4);
+        geo = geo.reduced(4, 6).withTrimmedLeft(6);
+        const int gh = geo.getHeight() / 3;
+        for (auto* id : { "visons", "sector", "defects" })
+        {
+            auto rowA = geo.removeFromTop(gh);
+            auto& c = *choices[id];
+            c.label.setBounds(rowA.removeFromLeft(72));
+            c.box.setBounds(rowA.withSizeKeepingCentre(rowA.getWidth(), std::min(24, gh - 4)));
+        }
+        const int sw = spinRow.getWidth() / 7;
+        for (auto* id : { "liquid", "gap", "exchange", "lattice", "coherence", "temperature", "visonhop" })
             placeKnobIn(id, spinRow.removeFromLeft(sw), 200);
     }
 

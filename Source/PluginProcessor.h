@@ -38,6 +38,10 @@ public:
     int currentPreset() const;
     bool presetEdited() const;
 
+    // Spin-liquid arrangements: set only the spin-liquid geometry controls (message thread).
+    void applyArrangement(int index);
+    int matchingArrangement() const; // the arrangement the controls match now, or -1
+
     // LFO state for the UI, and the Retrigger buttons.
     float lfoPhase(int i) const { return engine.lfoPhase(i); }
     float lfoValue(int i) const { return engine.lfoValue(i); }

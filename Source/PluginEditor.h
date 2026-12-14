@@ -17,8 +17,8 @@ private:
 };
 
 // Live view of the spin-liquid lattice: the 12 Cu sites of the kagome torus, singlet
-// pairs (green bonds), spinons (glowing sites; magenta = phase flipped by a braid) and
-// the two visons (shaded hexagons).
+// pairs (green bonds), spinons (glowing sites; magenta = phase flipped by a braid),
+// visons (shaded hexagons) and Zn holes (hollow grey sites).
 class LatticeView : public juce::Component
 {
 public:
@@ -164,6 +164,8 @@ private:
     juce::Label nukeLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> nukeAtt;
     juce::Rectangle<int> sidebarArea, lowCutArea, lowCutGraph, lfoBox, spinTitle;
+    juce::ComboBox arrangementBox; // spin-liquid arrangements (presets for the spin liquid only)
+    int lastArrangement = -2;
     std::vector<juce::Line<float>> dividers;
     juce::Line<float> lfoDivider;
     juce::TextButton lowCutButton { "OFF" };

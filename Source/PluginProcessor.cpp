@@ -75,6 +75,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<APF>(juce::ParameterID { "coherence", 1 }, "Coherence", logRange(0.1f, 10.f), 1.5f,
                                 juce::AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) {
                                     return v < 1.f ? juce::String((int) std::lround(v * 1000.f)) + " ms" : juce::String(v, 2) + " s"; })));
+    // Spin liquid, second round (Savary & Balents' review): heat, vison motion and geometry.
+    l.add(std::make_unique<APF>(juce::ParameterID { "temperature", 1 }, "Temperature", Range(0.f, 40.f, 0.01f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("K")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "visonhop", 1 }, "Vison Hop", Range(0.f, 8.f, 0.01f, 0.4f), 0.f, hz()));
+    l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "visons", 1 }, "Visons",
+                                                       juce::StringArray { "Pair", "None", "Row", "Column", "Crystal", "Wide" }, 0));
+    l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "sector", 1 }, "Sector",
+                                                       juce::StringArray { "Home", "Twist x", "Twist y", "Twist xy" }, 0));
+    l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "defects", 1 }, "Zn Defects",
+                                                       juce::StringArray { "None", "Pair", "Triangle", "Line", "Sublattice", "Cluster" }, 0));
 
     // Two LFOs, modelled on Ableton's LFO device. Each has a Target that picks the
     // control it modulates; both start at OFF.
@@ -146,6 +156,11 @@ ssb::Params CrystalShiftProcessor::readParams() const
     p.exchangeHz = v("exchange");
     p.latticeHz = v("lattice");
     p.coherenceS = v("coherence");
+    p.temperatureK = v("temperature");
+    p.visonHopHz = v("visonhop");
+    p.visons = (int) std::lround(v("visons"));
+    p.sector = (int) std::lround(v("sector"));
+    p.defects = (int) std::lround(v("defects"));
     for (int n = 0; n < 2; ++n)
     {
         const juce::String id = "lfo" + juce::String(n + 1);
@@ -208,6 +223,37 @@ bool CrystalShiftProcessor::presetEdited() const
                 && std::abs(rp->getValue() - rp->convertTo0to1(presetValueFor(presets[(size_t) index], *rp))) > 0.002f)
                 return true;
     return false;
+}
+
+void CrystalShiftProcessor::applyArrangement(int index)
+{
+    const auto& list = spinArrangements();
+    if (index < 0 || index >= (int) list.size()) return;
+    auto set = [this](const char* id, float value) {
+        if (auto* rp = apvts.getParameter(id))
+        {
+            rp->beginChangeGesture();
+            rp->setValueNotifyingHost(rp->convertTo0to1(value));
+            rp->endChangeGesture();
+        }
+    };
+    for (const auto& [id, value] : list[(size_t) index].values) set(id, value);
+    // An arrangement you can't hear isn't much use: wake the liquid if it's off.
+    if (apvts.getRawParameterValue("liquid")->load() <= 0.f) set("liquid", 70.f);
+}
+
+int CrystalShiftProcessor::matchingArrangement() const
+{
+    const auto& list = spinArrangements();
+    for (int i = 0; i < (int) list.size(); ++i)
+    {
+        bool same = true;
+        for (const auto& [id, value] : list[(size_t) i].values)
+            if (auto* rp = apvts.getParameter(id))
+                same = same && std::abs(rp->getValue() - rp->convertTo0to1(value)) < 0.002f;
+        if (same) return i;
+    }
+    return -1;
 }
 
 void CrystalShiftProcessor::prepareToPlay(double sampleRate, int)

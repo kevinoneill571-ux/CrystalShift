@@ -576,6 +576,94 @@ int main()
         check(md == 0.0, "Liquid 0: the other spin-liquid controls leave the sound bit-identical");
     }
 
+    std::printf("Spin liquid: geometry (visons, topological sector, Zn holes)\n");
+    {
+        bool solved = true, fluxOk = true, trianglesOk = true, sectorOk = true;
+        for (int pat = 0; pat < KagomeLattice::kVisonPatterns; ++pat)
+        {
+            KagomeLattice home;
+            solved = solved && home.setGauge(pat, 0);
+            for (int sec = 0; sec < KagomeLattice::kSectors; ++sec)
+            {
+                KagomeLattice k;
+                solved = solved && k.setGauge(pat, sec);
+                for (int h = 0; h < KagomeLattice::kHexes; ++h)
+                    fluxOk = fluxOk && (k.flux(h) < 0) == (((KagomeLattice::visonTargets(pat) >> h) & 1u) != 0);
+                for (int t = 0; t < KagomeLattice::kTriangles; ++t)
+                {
+                    const auto& T = k.triangle(t);
+                    trianglesOk = trianglesOk && k.gauge(T[0], T[1]) * k.gauge(T[1], T[2]) * k.gauge(T[2], T[0]) == 1;
+                }
+                // each sector bit flips the flux through one hole, relative to the pattern's home sector
+                sectorOk = sectorOk && k.wilson(0) == home.wilson(0) * ((sec & 1) ? -1 : 1)
+                                    && k.wilson(1) == home.wilson(1) * ((sec & 2) ? -1 : 1);
+            }
+        }
+        check(solved, "every vison pattern and sector has a gauge field");
+        check(fluxOk, "visons sit exactly on the pattern's hexagons");
+        check(trianglesOk, "no flux through any triangle (visons live on hexagons only)");
+        check(sectorOk, "the four sectors are the four signs of flux through the torus's holes");
+        KagomeLattice fresh, reset; reset.setGauge(0, 0);
+        bool same = true;
+        for (int b = 0; b < KagomeLattice::kBonds; ++b) same = same && fresh.bonds()[(size_t) b].u == reset.bonds()[(size_t) b].u;
+        check(same, "pattern Pair, sector Home is exactly the original gauge");
+
+        bool defectsOk = true;
+        for (int d = 0; d < KagomeLattice::kDefectPatterns; ++d)
+        {
+            KagomeLattice k; k.setDefects(d);
+            const int holes = (int) KagomeLattice::defectSites(d).size();
+            defectsOk = defectsOk && k.consistent() && k.holes() == holes && k.spinons() == holes % 2;
+        }
+        check(defectsOk, "Zn holes: the rest pairs up fully; an odd count leaves exactly one spinon");
+
+        // Vison moves: at T = 0 they only hop or annihilate (count never grows, always even);
+        // with heat, pairs appear.
+        KagomeLattice k; k.setGauge(4, 0); // crystal: 4 visons
+        std::mt19937 vr(5); std::uniform_real_distribution<double> u(0.0, 1.0);
+        bool evenNoGrowth = true; int prev = k.visons(), least = prev;
+        for (int i = 0; i < 400; ++i)
+        {
+            k.visonMove(u(vr), u(vr), 0.0);
+            const int v = k.visons();
+            evenNoGrowth = evenNoGrowth && v % 2 == 0 && v <= prev;
+            prev = v; least = std::min(least, v);
+        }
+        check(evenNoGrowth && least < 4, "cold visons hop and annihilate in pairs, never multiply");
+        int most = 0; bool even = true;
+        for (int i = 0; i < 400; ++i) { k.visonMove(u(vr), u(vr), 0.6); most = std::max(most, k.visons()); even = even && k.visons() % 2 == 0; }
+        check(most >= 2 && even, "heat creates vison pairs (always in pairs)");
+    }
+
+    std::printf("Spin liquid: temperature and the lone spinon\n");
+    {
+        auto quietRun = [&](SpinLiquid::Settings st, int seconds, int& maxSpin, long& braids, bool& ok) {
+            SpinLiquid sl; sl.prepare(fs);
+            std::mt19937 rng(11); std::normal_distribution<double> nd(0.0, 0.001); // -60 dB: under the gap
+            maxSpin = 0; ok = true;
+            for (int i = 0; i < 48000 * seconds; ++i)
+            {
+                const double x = nd(rng);
+                auto [l, r] = sl.process(x, std::abs(x), st);
+                ok = ok && std::isfinite(l) && std::abs(l) < 2 && std::isfinite(r) && std::abs(r) < 2;
+                if (i % 64 == 0) { ok = ok && sl.state().consistent(); maxSpin = std::max(maxSpin, sl.state().spinons()); }
+            }
+            braids = sl.state().braids();
+        };
+        SpinLiquid::Settings st; st.gapDb = -30; st.exchangeHz = 14.4;
+        int cold, warm, lone; long b0, b1, b2; bool ok0, ok1, ok2;
+        quietRun(st, 6, cold, b0, ok0);
+        st.temperatureK = 8; st.visonHopHz = 2;
+        quietRun(st, 6, warm, b1, ok1);
+        st.temperatureK = 0; st.visonHopHz = 0; st.defects = 2; // Triangle: 3 holes
+        quietRun(st, 6, lone, b2, ok2);
+        std::printf("    quiet input: T=0 %d spinons | T=8 K up to %d | 3 Zn holes up to %d, braids %ld\n", cold, warm, lone, b2);
+        check(cold == 0, "cold and quiet: no spinons");
+        check(warm >= 2, "at 8 K heat breaks singlets even under the gap");
+        check(lone == 1 && b2 > 0, "an odd number of Zn holes leaves one spinon that roams and braids in silence");
+        check(ok0 && ok1 && ok2, "pairing stays valid and output bounded with heat, hopping visons and holes");
+    }
+
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nall checks passed\n", failures);
     return failures ? 1 : 0;
 }

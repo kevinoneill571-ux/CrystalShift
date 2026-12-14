@@ -40,6 +40,12 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Exchange J | 0.5–40 Hz | mean rate the pairing moves (singlets resonate, spinons hop) |
 | Lattice | 30 Hz – 1 kHz | root pitch of the 12 copper sites |
 | Coherence | 0.1–10 s | how long the lattice rings (T60) |
+| Temp | 0–40 K | heat: singlets break on their own and vison pairs appear, even in silence |
+| Vison Hop | 0–8 Hz | how often visons move (0 = pinned) |
+| Visons | Pair, None, Row, Column, Crystal, Wide | which hexagons hold visons |
+| Sector | Home, Twist x, Twist y, Twist xy | topological sector: gauge flux through the torus's holes |
+| Zn Defects | None, Pair, Triangle, Line, Sublattice, Cluster | copper sites replaced by non-magnetic zinc |
+| Arrangement | menu under SPIN LIQUID | presets for the spin liquid only (see below) |
 | Mix, Output | | |
 
 ### Low cut (right-hand panel)
@@ -61,7 +67,7 @@ Two modulators along the bottom of the window, modelled on Ableton Live's LFO de
 
 | Control | What it does |
 |---|---|
-| Map | press **MAP**, then click the control this LFO should modulate. The window dims, and every control you can map lights up in the LFO's colour. That covers every knob, menu and button in the plug-in except the crystal presets and the LFOs' own controls, plus the other LFO's Rate and Depth. Esc, MAP again, or a click anywhere else cancels. A mapped control wears a small badge with the LFO's number, and **×** next to the target name clears it back to OFF. The lane title shows the current target. (The Target is still an automatable parameter, so saved sessions and host automation keep working.) |
+| Map | press **MAP**, then click the control this LFO should modulate. The window dims, and every control you can map lights up in the LFO's colour. That covers every knob, menu and button in the plug-in, plus the other LFO's Rate and Depth. The exceptions are the crystal presets, the LFOs' own controls, and the spin liquid's geometry menus (Visons, Sector, Zn Defects, Arrangement), because swapping a geometry rebuilds the lattice. Esc, MAP again, or a click anywhere else cancels. A mapped control wears a small badge with the LFO's number, and **×** next to the target name clears it back to OFF. The lane title shows the current target. (The Target is still an automatable parameter, so saved sessions and host automation keep working.) |
 | Waveform | Sine, Up, Down, Triangle, Square, Random (sample & hold), Bin (random ±1), Stray (smooth random), Glider (holds, then glides to the next random value) |
 | Bipolar / Unipolar | moves the target both ways around its knob value, or upward only |
 | Sync | Rate in Hz (0.01–40) or tempo-synced (8 bars … 1/32, with dotted and triplet values). While the host plays, synced LFOs lock to the song position |
@@ -79,7 +85,7 @@ Two modulators along the bottom of the window, modelled on Ableton Live's LFO de
 - **Stepped controls glide where they can.** Sideband and Nuke crossfade, Color Band blends neighbouring bands, and Ratio slides between 2:1 → 4:1 → 8:1 → 20:1. Poles steps between 4 and 8. Low Cut and Hi Cut, the on/off switches, flip at the halfway point and fades in and out over 10 ms.
 - **The knobs don't move.** Modulation is added on top of what you set, so turning the LFO OFF returns exactly to your sound.
 - **Both LFOs on one target add together.** Pointing one LFO at the other's Rate or Depth gives you modulated modulation.
-- You only hear some targets when their stage is on. For example, Color Band needs Color above 0, Ratio needs Comp, Wah Rate needs Wah, Low Cut Freq needs the low cut and Hi Cut Freq needs the hi cut.
+- You only hear some targets when their stage is on. For example, Color Band needs Color above 0, Ratio needs Comp, Wah Rate needs Wah, Low Cut Freq needs the low cut, Hi Cut Freq needs the hi cut, and the spin-liquid knobs (Gap, Exchange J, Lattice, Coherence, Temp, Vison Hop) need Liquid above 0.
 - The waveform display shows the modulation as it's applied (Depth, Offset, Polarity), and the dot shows the live output.
 - The crystal-type presets leave both LFOs at their defaults (Target OFF, Depth 0).
 
@@ -115,16 +121,26 @@ Herbertsmithite, ZnCu₃(OH)₆Cl₂, is a green copper mineral and the best-kno
 - **Visons and braiding:** a Z₂ gauge field on the bonds puts flux −1 through two hexagons: the **visons** (shaded in the lattice view). A spinon's path picks up the gauge sign of every bond it crosses, so carrying it once around a vison multiplies its phase by −1, while a loop around an empty hexagon gives +1. That is the mutual-semion statistics of a Z₂ spin liquid, and the tests check it. The phase sets the polarity of the spinon's comb: −1 resonates at odd half-harmonics, so **a braided spinon drops an octave and turns hollow**. Moving one particle around another changes it.
 - **Healing:** when the input drops below the gap, spinons that meet pair up again, and the lattice returns to a pure singlet liquid.
 - **Stable by construction:** the feedback matrix is always rotations on disjoint pairs times a per-line gain below 1. Every rotation and polarity change ramps over ≤ 20 ms, so nothing clicks. Liquid at 0 skips the stage completely, so the output is bit-identical to having no stage at all.
-- **Lattice view** (top right): copper sites, singlets in green (brightness follows the pair's rotation), spinons glowing teal (magenta once a braid has flipped them), and the visons as shaded hexagons. The torus repeats like the real crystal, so you see several copies of it. The line underneath counts spinons and braids so far, and says whether the input is above the gap.
+- **Lattice view** (top right): copper sites, singlets in green (brightness follows the pair's rotation), spinons glowing teal (magenta once a braid has flipped them), visons as shaded hexagons, and zinc holes as hollow grey rings. The torus repeats like the real crystal, so you see several copies of it. The line underneath counts spinons, visons and braids so far, says whether the input is above the gap, and shows **W**, the sign of the flux through each of the torus's two holes.
+
+#### Geometry, heat and the topological sector
+These follow Savary & Balents, *Quantum spin liquids: a review* (Rep. Prog. Phys. 80, 016502, 2017). DMRG work puts the kagome antiferromagnet in the **Z₂ (toric-code) class** (§6.4.2), and the controls below are that class's ingredients (section numbers are the review's):
+- **Visons** (§2.1): visons are the toric code's *m* particles. They sit on hexagons, and they only come in pairs: on a closed torus the product of every hexagon's flux is +1. Each pattern is solved for exactly, as a gauge field with those fluxes and +1 through every triangle. *Pair* is the original layout. *Row*, *Column* and *Wide* place the pair along each lattice direction. *Crystal* puts one in every hexagon, so every small loop flips a spinon. *None* is a clean RVB liquid where nothing braids.
+- **Sector** (§2.1): on a torus a Z₂ liquid has **four ground states** that no local measurement can tell apart, labelled by the flux through the torus's two holes. A spinon only hears it when it laps the whole crystal, and then it flips. Each Twist setting flips that flux relative to the vison pattern's own home sector.
+- **Vison Hop**: visons get their own clock. A move flips two bonds of a triangle: a vison hops to the next hexagon, two that meet annihilate (*m × m = 1*), and one that laps the torus changes the sector. That last one is exactly how the review derives the fourfold degeneracy.
+- **Temp** (§2.6): a spin liquid has no sharp transition above zero temperature, only a crossover into a dilute gas of thermally made quasiparticles. On every move, heat breaks a singlet with weight exp(−Δₛ/T), Δₛ = 10 K. That is the spin gap a single-crystal NMR study reported in herbertsmithite's kagome planes (§7.3.4). Vison pairs appear with weight exp(−2Δᵥ/T), where Δᵥ = 2 K is set lower because herbertsmithite's *m* particles are thought to be anomalously cheap and slow (§7.3.4). New visons need Vison Hop above 0.
+- **Zn Defects** (§7.3.4): real herbertsmithite has Cu/Zn site disorder. 5–10 % of the zinc sites between the layers hold copper, and how much zinc sits *in* the kagome planes is debated. This control models the in-plane kind. A zinc hole is non-magnetic: its line fades out and it leaves the pairing. The level stays put. With an **odd** number of holes the spins can't all pair, so one spinon roams forever, even in silence (*Triangle*, *Cluster*). *Line* is a ring of holes that wraps the torus and cuts it: spinons can no longer circle the visons.
+- **Arrangements** (menu under SPIN LIQUID): geometric presets that set only these five controls, and wake Liquid to 70 % if it is off. The menu shows the arrangement the controls match, and the tooltip says what it is. They are: Vison pair, Clean RVB, Vison row, Vison column, Wide pair, Vison crystal, Twisted torus, Wandering visons, Lone spinon, Zn cluster, Zn pair, Cut torus, Diluted sublattice, Warm (8 K), Crossover (30 K) and Lab sample (50 mK).
+- All defaults (Pair, Home, None, 0 K, 0 Hz) reproduce the earlier model sample for sample.
 
 Where the Herbertsmithite numbers come from:
 - **Shift:** the colour rule above. Cu²⁺ absorbs red, so the window sits in the blue-green, centred at about 500 nm, which gives +120 Hz.
 - **Exchange J:** herbertsmithite's spins couple with J ≈ 190 K ≈ 3.96 THz. Moved down the same 38 octaves as the colours, that is **14.4 Hz**.
 - **Gap −42 dB:** herbertsmithite's spin gap is tiny (perhaps zero), so a little energy breaks singlets.
-- **Ripple 0.6 dB:** the kagome layers are well ordered, but about 15 % of the zinc sites hold a stray copper.
+- **Ripple 0.6 dB:** the kagome layers are well ordered, but 5–10 % of the zinc sites hold a stray copper.
 - Lattice (110 Hz) and Coherence (3 s) are musical choices, not measurements.
 
-Honest limits: the lattice topology, the gauge field and the braiding phase are computed exactly. Mapping the phase to comb polarity, and the pairs to delay-line rotations, is the sonification. A real Z₂ phase only shows up in interference, and whether herbertsmithite's liquid is gapped Z₂ or gapless is still an open question.
+Honest limits: the lattice topology, the gauge field, the sectors and the braiding phase are computed exactly. The 12-site torus is tiny: every hexagon neighbours every other, so the vison patterns differ in direction rather than distance. The gaps are fixed to herbertsmithite-like values, and the temperature dynamics is a simple Boltzmann-weighted move rule, not a full thermal simulation. Mapping the phase to comb polarity, and the pairs to delay-line rotations, is the sonification. A real Z₂ phase only shows up in interference, and whether herbertsmithite's liquid is gapped Z₂ or gapless is still an open question.
 
 ### Nuke
 Pressing every ratio button on an 1176 shifts the FET bias. This mode copies the results:

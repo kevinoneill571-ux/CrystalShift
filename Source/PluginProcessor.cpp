@@ -124,6 +124,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
         l.add(std::make_unique<APF>(pid("smooth"), name + "Smooth", Range(0.f, 100.f, 0.1f), 0.f, pct));
         l.add(std::make_unique<juce::AudioParameterChoice>(pid("polarity"), name + "Polarity", juce::StringArray { "Bipolar", "Unipolar" }, 0));
         l.add(std::make_unique<juce::AudioParameterBool>(pid("hold"), name + "Hold", false));
+        // Power switch: off (the default) = no modulation, and the UI folds the lane away.
+        l.add(std::make_unique<juce::AudioParameterBool>(pid("on"), name + "On", false));
     }
     return l;
 }
@@ -195,6 +197,7 @@ ssb::Params CrystalShiftProcessor::readParams() const
         l.smooth = lv("smooth") / 100.0;
         l.unipolar = lv("polarity") > 0.5;
         l.hold = lv("hold") > 0.5;
+        l.on = lv("on") > 0.5;
         l.target = (int) std::lround(lv("target"));
     }
     return p;
@@ -312,7 +315,29 @@ void CrystalShiftProcessor::getStateInformation(juce::MemoryBlock& destData)
 void CrystalShiftProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary(data, sizeInBytes))
-        if (xml->hasTagName(apvts.state.getType())) apvts.replaceState(juce::ValueTree::fromXml(*xml));
+        if (xml->hasTagName(apvts.state.getType()))
+        {
+            // Sessions saved before the LFO power switches: an LFO that had a target was in use,
+            // so it loads switched on and the session sounds the same as before.
+            for (int n = 1; n <= 2; ++n)
+            {
+                const juce::String id = "lfo" + juce::String(n);
+                juce::XmlElement* target = nullptr;
+                bool hasOn = false;
+                for (auto* e : xml->getChildWithTagNameIterator("PARAM"))
+                {
+                    if (e->getStringAttribute("id") == id + "on") hasOn = true;
+                    if (e->getStringAttribute("id") == id + "target") target = e;
+                }
+                if (! hasOn && target != nullptr)
+                {
+                    auto* on = xml->createNewChildElement("PARAM");
+                    on->setAttribute("id", id + "on");
+                    on->setAttribute("value", target->getDoubleAttribute("value") > 0.5 ? 1.0 : 0.0);
+                }
+            }
+            apvts.replaceState(juce::ValueTree::fromXml(*xml));
+        }
 }
 
 juce::AudioProcessorEditor* CrystalShiftProcessor::createEditor() { return new CrystalShiftEditor(*this); }

@@ -338,6 +338,29 @@ int main()
             const auto offFull = render(lfo, 0, 1.0);
             double maxAbs = 0; for (size_t i = 0; i < ref.size(); ++i) maxAbs = std::max(maxAbs, (double) std::abs(ref[i] - offFull[i]));
             check(maxAbs == 0.0, lfo == 0 ? "LFO 1 at OFF leaves the sound bit-identical" : "LFO 2 at OFF leaves the sound bit-identical");
+            {   // switched off (power), even with a target and full depth: no modulation at all
+                auto withOff = [&](int t) {
+                    Engine e; Params p;
+                    p.colorAmount = 0.5; p.compAmount = 0.5; p.wahDepth = 0.5; p.lowCutOn = true; p.lowCutHz = 200;
+                    p.hiCutOn = true; p.hiCutHz = 2500; p.spreadHz = 10; p.feedback = 0.3; p.driveDb = 6;
+                    p.liquid = 0.5; p.gapDb = -30; p.exchangeHz = 8;
+                    p.spurs = 0.3; p.modeHop = 0.5; p.fieldHz = 30; p.timeCrystal = 0.4; p.melt = 0.4;
+                    auto& o = p.lfo[(size_t) (1 - lfo)];
+                    o.wave = (int) LfoWave::Sine; o.rateHz = 2.0; o.depth = 0.3; o.target = (int) ModTarget::Detune;
+                    auto& l = p.lfo[(size_t) lfo];
+                    l.wave = (int) LfoWave::Square; l.rateHz = 3.0; l.depth = t ? 1.0 : 0.0; l.target = t; l.on = t == 0;
+                    e.setParams(p); e.prepare(fs, 2);
+                    std::mt19937 rng(9); std::normal_distribution<float> nd(0.f, 0.2f);
+                    std::vector<float> L(24000), R(24000);
+                    for (size_t i = 0; i < L.size(); ++i) { L[i] = nd(rng); R[i] = nd(rng); }
+                    float* io[2] = { L.data(), R.data() }; e.process(io, 2, 24000);
+                    L.insert(L.end(), R.begin(), R.end());
+                    return L;
+                };
+                const auto a0 = withOff(0), a1 = withOff((int) ModTarget::Bandwidth);
+                double m = 0; for (size_t i = 0; i < a0.size(); ++i) m = std::max(m, (double) std::abs(a0[i] - a1[i]));
+                check(m == 0.0, "an LFO switched off modulates nothing, even mapped at full depth");
+            }
             int changed = 0; bool finite = true;
             for (int t = 1; t < kNumModTargets; ++t)
             {

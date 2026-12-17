@@ -333,6 +333,18 @@ LfoLane::LfoLane(CrystalShiftProcessor& p, int i, juce::Colour c)
     };
     addAndMakeVisible(clearButton);
 
+    // Power: off folds the lane away and the LFO modulates nothing.
+    powerButton.setButtonText("LFO " + juce::String(index + 1));
+    powerButton.setClickingTogglesState(true);
+    powerButton.setColour(juce::TextButton::buttonColourId, panel.brighter(0.05f));
+    powerButton.setColour(juce::TextButton::buttonOnColourId, colour);
+    powerButton.setColour(juce::TextButton::textColourOffId, colour);
+    powerButton.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+    powerButton.setTooltip("LFO on/off. Off folds the controls away and stops the modulation (settings are kept).");
+    powerButton.onStateChange = [this] { if (expanded != isOn() && onPower) onPower(); };
+    addAndMakeVisible(powerButton);
+    powerAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, pid("on"), powerButton);
+
     rateKnob = &knob(pid("rate"), "RATE", "");
     divKnob = &knob(pid("div"), "RATE", "");
     knob(pid("shape"), "SHAPE", " %");
@@ -367,18 +379,44 @@ LfoLane::Knob& LfoLane::knob(const juce::String& param, const char* name, const 
 void LfoLane::tick()
 {
     const bool sync = syncButton.getToggleState();
-    rateKnob->slider.setVisible(! sync);
-    divKnob->slider.setVisible(sync);
-    rateKnob->label.setVisible(! sync);
-    divKnob->label.setVisible(sync);
+    if (sync != lastSync) { lastSync = sync; applyVisibility(); }
     const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
     if (t != lastTarget)
     {
         lastTarget = t;
-        clearButton.setVisible(t != 0);
+        applyVisibility();
         repaint();
     }
-    repaint(scopeArea);
+    if (expanded) repaint(scopeArea);
+}
+
+// Everything but the power button hides while folded.
+void LfoLane::applyVisibility()
+{
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &wave, &polarity, &syncButton, &holdButton, &retrigButton, &mapButton })
+        c->setVisible(expanded);
+    for (auto& k : knobs) { k->slider.setVisible(expanded); k->label.setVisible(expanded); }
+    const bool sync = syncButton.getToggleState();
+    rateKnob->slider.setVisible(expanded && ! sync);
+    rateKnob->label.setVisible(expanded && ! sync);
+    divKnob->slider.setVisible(expanded && sync);
+    divKnob->label.setVisible(expanded && sync);
+    clearButton.setVisible(expanded && lastTarget != 0);
+}
+
+void LfoLane::setExpanded(bool e)
+{
+    if (e == expanded) return;
+    expanded = e;
+    setMouseCursor(expanded ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
+    applyVisibility();
+    resized();
+    repaint();
+}
+
+void LfoLane::mouseDown(const juce::MouseEvent&)
+{
+    if (! expanded) powerButton.setToggleState(true, juce::sendNotificationSync);
 }
 
 void LfoLane::paint(juce::Graphics& g)
@@ -386,11 +424,21 @@ void LfoLane::paint(juce::Graphics& g)
     g.setColour(panel);
     g.fillRoundedRectangle(getLocalBounds().toFloat(), 6.f);
 
+    const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
+    if (! expanded)
+    {   // folded: the power button, where it points, and a hint
+        g.setColour(colour.withAlpha(0.55f));
+        g.setFont(juce::FontOptions(11.f, juce::Font::bold));
+        g.drawText(">  " + juce::String(ssb::modTargetName(t, index)).toUpperCase(), titleArea, juce::Justification::left);
+        g.setColour(textDim.withAlpha(0.7f));
+        g.setFont(10.f);
+        g.drawText("off  |  click to open", titleArea, juce::Justification::right);
+        return;
+    }
+
     g.setColour(colour);
     g.setFont(juce::FontOptions(11.f, juce::Font::bold));
-    const int t = (int) proc.apvts.getRawParameterValue(pid("target"))->load();
-    g.drawText("LFO " + juce::String(index + 1) + "  >  " + juce::String(ssb::modTargetName(t, index)).toUpperCase(),
-               titleArea, juce::Justification::left);
+    g.drawText(">  " + juce::String(ssb::modTargetName(t, index)).toUpperCase(), titleArea, juce::Justification::left);
 
     // TARGET cell: label, MAP button, and the mapped control's name
     g.setFont(juce::FontOptions(10.f, juce::Font::bold));
@@ -444,10 +492,20 @@ void LfoLane::paint(juce::Graphics& g)
 
 void LfoLane::resized()
 {
+    if (! expanded)
+    {
+        auto r = getLocalBounds().reduced(8, 4);
+        powerButton.setBounds(r.removeFromLeft(56));
+        r.removeFromLeft(10);
+        titleArea = r;
+        return;
+    }
     auto r = getLocalBounds().reduced(8, 6);
     auto left = r.removeFromLeft(150);
-    titleArea = left.removeFromTop(16);
-    left.removeFromTop(3);
+    titleArea = left.removeFromTop(18);
+    powerButton.setBounds(titleArea.removeFromLeft(48));
+    titleArea.removeFromLeft(8);
+    left.removeFromTop(1);
     wave.setBounds(left.removeFromTop(22));
     left.removeFromTop(3);
     polarity.setBounds(left.removeFromTop(22));
@@ -570,6 +628,7 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     addAndMakeVisible(latticeView);
     addAndMakeVisible(lfo1);
     addAndMakeVisible(lfo2);
+    lfo1.onPower = lfo2.onPower = [this] { layoutLfos(); };
     lfo1.onMap = [this] { mapLfo == 0 ? endMap() : armMap(0); };
     lfo2.onMap = [this] { mapLfo == 1 ? endMap() : armMap(1); };
     addChildComponent(mapOverlay); // shown only while mapping, above everything
@@ -711,7 +770,9 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     updateLowCutLook();
 
     refreshSidebar();
-    setSize(kSidebarWidth + 900 + kLowCutWidth, 960);
+    lfo1.setExpanded(lfo1.isOn());
+    lfo2.setExpanded(lfo2.isOn());
+    setSize(kSidebarWidth + 900 + kLowCutWidth, editorHeight());
     startTimerHz(30);
 }
 
@@ -751,6 +812,23 @@ CrystalShiftEditor::Choice& CrystalShiftEditor::addChoice(const char* id, const 
     auto& ref = *c;
     choices[id] = std::move(c);
     return ref;
+}
+
+// 960 px with both lanes open; each folded lane gives back 68 px.
+int CrystalShiftEditor::editorHeight() const
+{
+    auto h = [](const LfoLane& l) { return l.isExpanded() ? LfoLane::kOpenHeight : LfoLane::kFoldedHeight; };
+    return 960 - 2 * LfoLane::kOpenHeight + h(lfo1) + h(lfo2);
+}
+
+void CrystalShiftEditor::layoutLfos()
+{
+    if (mapLfo >= 0) endMap();
+    lfo1.setExpanded(lfo1.isOn());
+    lfo2.setExpanded(lfo2.isOn());
+    if (getHeight() != editorHeight()) setSize(getWidth(), editorHeight());
+    else resized();
+    repaint();
 }
 
 void CrystalShiftEditor::updateLowCutLook()
@@ -842,8 +920,11 @@ std::vector<MapOverlay::Target> CrystalShiftEditor::mappableAreas(int lfo)
     out.push_back({ areaOf(hiCutKnob), (int) T::HiCutFreq });
     // the other LFO's Rate and Depth (modulated modulation)
     auto& other = lfo == 0 ? lfo2 : lfo1;
-    out.push_back({ areaOf(other.rateControl()), (int) T::OtherLfoRate });
-    out.push_back({ areaOf(other.depthControl()), (int) T::OtherLfoDepth });
+    if (other.isExpanded())
+    {
+        out.push_back({ areaOf(other.rateControl()), (int) T::OtherLfoRate });
+        out.push_back({ areaOf(other.depthControl()), (int) T::OtherLfoDepth });
+    }
     return out;
 }
 
@@ -888,8 +969,8 @@ void CrystalShiftEditor::paintOverChildren(juce::Graphics& g)
     for (int l = 0; l < 2; ++l)
     {
         const int t = (int) proc.apvts.getRawParameterValue("lfo" + juce::String(l + 1) + "target")->load();
-        if (t == 0) continue;
         auto& lane = l == 0 ? lfo1 : lfo2;
+        if (t == 0 || ! lane.isOn()) continue; // a switched-off LFO modulates nothing: no badge
         for (const auto& m : mappableAreas(l))
             if (m.modTarget == t)
             {
@@ -1044,9 +1125,10 @@ void CrystalShiftEditor::resized()
     r.removeFromTop(8);
 
     // LFO lanes along the bottom
-    lfo2.setBounds(r.removeFromBottom(98));
+    auto laneH = [](const LfoLane& l) { return l.isExpanded() ? LfoLane::kOpenHeight : LfoLane::kFoldedHeight; };
+    lfo2.setBounds(r.removeFromBottom(laneH(lfo2)));
     r.removeFromBottom(6);
-    lfo1.setBounds(r.removeFromBottom(98));
+    lfo1.setBounds(r.removeFromBottom(laneH(lfo1)));
     r.removeFromBottom(10);
     auto spinRow = r.removeFromBottom(98);
     spinTitle = spinRow.removeFromLeft(150);

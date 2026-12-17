@@ -457,7 +457,9 @@ public:
                     else s.rateHz = kRangeLfoRate.apply(s.rateHz, mr);
                 }
                 if (md != 0.0) s.depth = std::clamp(s.depth + md, 0.0, 1.0);
-                modOut[(size_t) l] = lfos[(size_t) l].tick(s, hostBpm, ppqNow);
+                // A switched-off LFO keeps running (so switching on doesn't jump) but modulates nothing.
+                const double out = lfos[(size_t) l].tick(s, hostBpm, ppqNow);
+                modOut[(size_t) l] = s.on ? out : 0.0;
             }
 
             // Every control, with any LFO modulation added in knob space.

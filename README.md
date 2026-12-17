@@ -70,7 +70,11 @@ An output low-pass, the mirror of the low cut and the very last thing in the cha
 - **Output filters graph:** between the two knobs, one curve shows the low cut and hi cut together.
 
 ### LFOs
-Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has a **MAP** button that picks the control it modulates. Both start at **OFF**.
+Two modulators along the bottom of the window, modelled on Ableton Live's LFO device. Each one has an **on/off switch** (the **LFO 1** / **LFO 2** button) and a **MAP** button that picks the control it modulates. Both start **off** with Target **OFF**.
+
+- **Off folds the lane away** into a slim bar that shows where the LFO points, and the window shrinks to match. An LFO that is off modulates nothing, whatever its target and depth, but it keeps every setting.
+- **Click a folded bar** (or its LFO button) to switch it on: the lane opens with all its controls and the window grows. Click the LFO button again to switch it off and fold it.
+- Sessions saved before the switches existed open with an LFO **on** if it had a target, so they sound the same.
 
 | Control | What it does |
 |---|---|

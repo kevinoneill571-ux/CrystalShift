@@ -34,6 +34,7 @@ struct LfoSettings
     double smooth = 0.0;    // 0..1
     bool unipolar = false;
     bool hold = false;
+    bool on = true;         // the plug-in's LFO power switch: off = no modulation at all
     int target = 0;         // ModTarget: what this LFO modulates (0 = Off)
 };
 

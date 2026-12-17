@@ -50,6 +50,14 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     void tick(); // from the editor timer: live dot + Hz/Sync knob swap
+    void mouseDown(const juce::MouseEvent&) override; // a folded lane opens (and switches on) when clicked
+
+    // Power switch. Off folds the lane into a slim bar; the editor resizes around it.
+    bool isOn() const { return powerButton.getToggleState(); }
+    void setExpanded(bool);
+    bool isExpanded() const { return expanded; }
+    std::function<void()> onPower;
+    static constexpr int kOpenHeight = 98, kFoldedHeight = 30;
 
     std::function<void()> onMap;            // MAP pressed: the editor arms map mode
     void setArmed(bool);                    // lights the MAP button while mapping
@@ -77,6 +85,11 @@ private:
     Knob* divKnob = nullptr;
     Knob* depthKnob = nullptr;
     int lastTarget = -1;
+    bool lastSync = false;
+    void applyVisibility();
+    bool expanded = true;
+    juce::TextButton powerButton;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> powerAtt;
     juce::TextButton mapButton { "MAP" }, clearButton { juce::String::fromUTF8("\xc3\x97") };
     juce::Rectangle<int> targetLabelArea, targetNameArea;
     juce::ComboBox wave, polarity;
@@ -179,6 +192,8 @@ private:
     int hiCutTitleY = 0;
     juce::Line<float> cutDivider;
     void updateLowCutLook();
+    void layoutLfos();          // fold/unfold the LFO lanes to match their power switches, and resize
+    int editorHeight() const;
     ssb::Params lastParams {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CrystalShiftEditor)

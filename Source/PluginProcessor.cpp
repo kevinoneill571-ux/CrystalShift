@@ -86,6 +86,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout CrystalShiftProcessor::creat
     l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "defects", 1 }, "Zn Defects",
                                                        juce::StringArray { "None", "Pair", "Triangle", "Line", "Sublattice", "Cluster" }, 0));
 
+    // Quantum row: crystal and quantum effects. All off at 0 (bit-identical to not having them).
+    l.add(std::make_unique<APF>(juce::ParameterID { "spurs", 1 }, "Spurs", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "modehop", 1 }, "Mode Hop", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "field", 1 }, "Field", Range(0.f, 400.f, 0.01f, 0.4f), 0.f, hz()));
+    l.add(std::make_unique<APF>(juce::ParameterID { "timecrystal", 1 }, "Time Crystal", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+    l.add(std::make_unique<APF>(juce::ParameterID { "melt", 1 }, "Melt", Range(0.f, 100.f, 0.1f), 0.f,
+                                juce::AudioParameterFloatAttributes().withLabel("%")));
+
     // Two LFOs, modelled on Ableton's LFO device. Each has a Target that picks the
     // control it modulates; both start at OFF.
     const juce::StringArray waves { "Sine", "Up", "Down", "Triangle", "Square", "Random", "Bin", "Stray", "Glider" };
@@ -161,6 +172,11 @@ ssb::Params CrystalShiftProcessor::readParams() const
     p.visons = (int) std::lround(v("visons"));
     p.sector = (int) std::lround(v("sector"));
     p.defects = (int) std::lround(v("defects"));
+    p.spurs = v("spurs") / 100.0;
+    p.modeHop = v("modehop") / 100.0;
+    p.fieldHz = v("field");
+    p.timeCrystal = v("timecrystal") / 100.0;
+    p.melt = v("melt") / 100.0;
     for (int n = 0; n < 2; ++n)
     {
         const juce::String id = "lfo" + juce::String(n + 1);

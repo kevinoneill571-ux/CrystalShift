@@ -163,7 +163,7 @@ private:
     juce::TextButton nukeButton { "NUKE" };
     juce::Label nukeLabel;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> nukeAtt;
-    juce::Rectangle<int> sidebarArea, lowCutArea, lowCutGraph, lfoBox, spinTitle;
+    juce::Rectangle<int> sidebarArea, lowCutArea, lowCutGraph, lfoBox, spinTitle, quantumTitle;
     juce::ComboBox arrangementBox; // spin-liquid arrangements (presets for the spin liquid only)
     int lastArrangement = -2;
     std::vector<juce::Line<float>> dividers;

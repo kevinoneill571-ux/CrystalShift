@@ -5,7 +5,9 @@ Everything runs at audio rate on complex (analytic) signals, so there is no MHz 
 ```
 x + fb·y[n-1] → Hilbert (Niemitalo all-pass pair) → z
   → crystal ladder: N × [ BVD series-resonance pole · C0 parallel-resonance notch ]  (complex, one-sided)
+    + spurious modes (Spurs) → time crystal (phase halved: a sub-octave)
   → mixer: Re(w·e^{jφ}) for USB, Re(conj(w)·e^{jφ}) for LSB, with optional diode-ring saturation
+    (Zeeman splits the carrier into a multiplet; Mode Hop triples the shift on loud input)
   → spin liquid (herbertsmithite's kagome lattice; off unless Liquid > 0)
   → dry/wet → out
 ```
@@ -35,6 +37,11 @@ All the DSP is in `Source/SSBCore.h`, a header-only file with no dependencies.
 | Ratio | 2:1 / 4:1 / 8:1 / 20:1 | compressor ratio |
 | Wah | 0–100 % | auto-wah depth (0 = off) |
 | Wah Rate | 0.1–8 Hz | speed of the rocking-foot LFO; playing harder also opens the pedal |
+| Spurs | 0–100 % | spurious crystal modes: narrow ghost passbands above the band (0 = off). See "Quantum" below |
+| Mode Hop | 0–100 % | loud input jumps the shift to 3 × Detune (0 = off; higher = hops at lower levels) |
+| Field | 0–400 Hz | Zeeman splitting of the carrier (0 = off) |
+| Time Xtal | 0–100 % | time crystal: blends to the period-doubled (sub-octave) signal (0 = off) |
+| Melt | 0–100 % | random phase slips of the time crystal (needs Time Xtal) |
 | Liquid | 0–100 % | spin liquid amount (0 = off). See "Spin liquid" below |
 | Gap | −60 – 0 dB | input level needed to break a singlet |
 | Exchange J | 0.5–40 Hz | mean rate the pairing moves (singlets resonate, spinons hop) |
@@ -111,6 +118,15 @@ The filter numbers come from the real crystals:
 Sources for the colours: amethyst's iron band at 545 nm ([Sci. Reports 2020](https://www.nature.com/articles/s41598-020-71786-1.pdf), [GIA](https://www.gia.edu/articles/spring-2015-gemnews-amethyst-morocco-update)); smoky quartz's aluminium centre absorbing blue around 430 nm ([Mineralogical Magazine](https://rruff.info/doclib/MinMag/Volume_41/41-319-301.pdf)); almandine garnet's iron bands at 504, 520 and 573 nm ([Almandine](https://en.wikipedia.org/wiki/Almandine)); hematite's red window near 750 nm ([Clays and Clay Minerals](https://www.cambridge.org/core/journals/clays-and-clay-minerals/article/visible-diffuse-reflectance-spectrum-in-relation-to-the-color-and-crystal-properties-of-hematite/A3612620C82A7BBE41D2F429A5316398)). Where each window's centre sits, and the 38-octave transposition, are my choices: picked so the shifts land in a musical range.
 
 Wet-path order: Spin liquid → Color → Comp → Wah → Nuke, then Mix → Output → Low cut → Hi cut. All of it sits after the feedback tap, so none of it can destabilise the feedback loop.
+
+### Quantum (crystal modes, Zeeman, time crystal)
+Five knobs in one row, all **off at 0**. At 0 the output is bit-identical to not having them, and every preset leaves them at 0. Each one can be an LFO target.
+
+- **Spurs** (crystal physics): a real AT-cut quartz crystal has weaker *anharmonic* resonances just above its main one, which make unwanted little passbands. This adds three, each 6 Hz wide, at the top of the band + 40 Hz + 0.21, 0.47 and 0.83 × Bandwidth, at −6, −9 and −12 dB at 100 %. They're fed from the ladder's input, so sound at those frequencies rings through as faint, ghostly extra shifted copies. The response graph shows them. When the band is very wide the spurs land above 0.45 × sample rate and are left out.
+- **Mode Hop** (crystal physics): an overtone crystal driven too hard can jump from its fundamental to its 3rd overtone. When the input passes a threshold (−6 dB at the lowest setting, −42 dB at 100 %), the shift jumps to **3 × (Detune ± Spread)** in about 3 ms. It falls back over about 40 ms once the level drops 6 dB below the threshold. The phase stays continuous, so it never clicks. With Detune and Spread at 0 there's nothing to multiply, so the knob is dimmed.
+- **Field** (anomalous Zeeman effect): a magnetic field splits a spectral line into several. Here it splits the *shift*, using the pattern of sodium's D2 line: π lines at ±⅓ Field (weight 2 each), and σ lines at ±1 and ±5⁄3 Field (weights 1 and 3). The centre line disappears, as it does in the real D2 pattern. σ+ and σ− light is circularly polarised in opposite directions, so **L hears the π lines plus σ+, and R the π lines plus σ−**. Mono gets the whole pattern. Low fields swirl, and high fields spread into a chord of shifts. The lines are a complex multiplier on the mixer input, so it costs almost nothing.
+- **Time Xtal** (discrete time crystal): a time crystal responds at **half** the rate it is driven at, and stays locked there. The stage tracks the analytic signal's unwrapped phase θ and outputs |w|·e^{jθ/2}. That is period doubling: a 1 kHz tone comes out at 500 Hz, before the mixer shifts it. θ/2 and θ/2 + π are the crystal's two degenerate states. It's inside the feedback loop, so feedback plus Time Xtal walks downward an octave on every pass. On a chord (polyphonic input) it warbles like an analog octaver.
+- **Melt**: heat or disorder melts a time crystal. Melt adds random slips between the two states (up to 12 per second at 100 %), each one a 3 ms crossfade, so it breaks up without clicking.
 
 ### Spin liquid (Herbertsmithite)
 Herbertsmithite, ZnCu₃(OH)₆Cl₂, is a green copper mineral and the best-known candidate **quantum spin liquid**. Its Cu²⁺ ions (spin ½, magnetic) sit in flat kagome layers of corner-sharing triangles, kept apart by non-magnetic Zn²⁺. On a triangle, neighbouring spins can't all point opposite ways, so they never order. Instead they pair into entangled **singlets**, and the ground state is a superposition of all the ways to pair them up. This stage follows that picture. The **input sound is the energy**, and what you hear is the entanglement it leaves behind.

@@ -9,6 +9,7 @@ constexpr int kSidebarWidth = 210;
 constexpr int kLowCutWidth = 180;
 const juce::Colour lowCutColour { 0xff6ec6ff };
 const juce::Colour hiCutColour { 0xffffa36e };
+const juce::Colour quantumViolet { 0xffb48cff };
 const juce::Colour spinGreen { 0xff3fd39f }, spinFlip { 0xffff5fd2 }, vison { 0xff8a6cff }, copper { 0xffc98a5a };
 } // namespace
 
@@ -197,7 +198,7 @@ void ResponseView::paint(juce::Graphics& g)
     for (int i = 0; i <= w; ++i)
     {
         const double f = -span + 2 * span * i / w;
-        const double db = 20 * std::log10(std::max(1e-9, std::abs(d.response(f, fs))));
+        const double db = 20 * std::log10(std::max(1e-9, std::abs(d.responseWithSpurs(f, fs, p.spurs))));
         const float x = plot.getX() + (float) i, y = yOf(db);
         i == 0 ? path.startNewSubPath(x, y) : path.lineTo(x, y);
     }
@@ -622,6 +623,24 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     knobs["visonhop"]->slider.setTooltip("How often visons move. They hop between hexagons, two that meet annihilate, "
                                          "and one that laps the torus changes the topological sector. 0 = pinned.");
     knobs["visonhop"]->slider.setDoubleClickReturnValue(true, 0.0);
+    // Quantum row: crystal and quantum effects, all off at 0
+    for (auto [id, name, suffix] : { std::tuple { "spurs", "SPURS", " %" }, { "modehop", "MODE HOP", " %" }, { "field", "FIELD", "" },
+                                     { "timecrystal", "TIME XTAL", " %" }, { "melt", "MELT", " %" } })
+    {
+        auto& k = addKnob(id, name, suffix);
+        k.slider.setColour(juce::Slider::rotarySliderFillColourId, quantumViolet);
+        k.slider.setColour(juce::Slider::thumbColourId, quantumViolet);
+        k.slider.setDoubleClickReturnValue(true, 0.0);
+    }
+    knobs["spurs"]->slider.setTooltip("Spurious modes: the weaker resonances real crystals have just above their main one. "
+                                      "Adds narrow ghost passbands, so faint extra shifted copies ring behind the main one.");
+    knobs["modehop"]->slider.setTooltip("Mode hop: a crystal driven hard jumps to its 3rd overtone. Loud input triples the shift, "
+                                        "then it falls back as the note decays. Higher = hops at lower levels. Needs Detune or Spread.");
+    knobs["field"]->slider.setTooltip("Zeeman field: splits the shift into sodium's anomalous Zeeman pattern (lines at +-1/3, +-1, +-5/3 "
+                                      "of the field). Low = swirling, high = a chord of shifts. Left hears sigma+, right sigma-.");
+    knobs["timecrystal"]->slider.setTooltip("Time crystal: period doubling. The signal's phase is halved, so it answers an octave down "
+                                            "and stays locked. Blends from the normal shift (0) to the sub-octave (100).");
+    knobs["melt"]->slider.setTooltip("Melts the time crystal: random slips between its two phase states (a 3 ms crossfade). Needs Time Xtal.");
     for (auto [id, name] : { std::pair { "visons", "VISONS" }, { "sector", "SECTOR" }, { "defects", "ZN DEFECTS" } })
     {
         auto& c = addChoice(id, name);
@@ -692,7 +711,7 @@ CrystalShiftEditor::CrystalShiftEditor(CrystalShiftProcessor& p) : AudioProcesso
     updateLowCutLook();
 
     refreshSidebar();
-    setSize(kSidebarWidth + 900 + kLowCutWidth, 890);
+    setSize(kSidebarWidth + 900 + kLowCutWidth, 960);
     startTimerHz(30);
 }
 
@@ -772,6 +791,9 @@ void CrystalShiftEditor::timerCallback()
     {
         lastParams = p;
         view.sampleRate = sr;
+        // dim the quantum knobs that can't be heard yet
+        knobs["melt"]->slider.setAlpha(p.timeCrystal > 0.0 ? 1.0f : 0.45f);
+        knobs["modehop"]->slider.setAlpha(p.detuneHz != 0.0 || p.spreadHz != 0.0 ? 1.0f : 0.45f);
         view.repaint();
         refreshSidebar();
         repaint(lowCutGraph);
@@ -806,7 +828,8 @@ std::vector<MapOverlay::Target> CrystalShiftEditor::mappableAreas(int lfo)
         { "color", T::Color }, { "comp", T::Comp }, { "wah", T::Wah }, { "wahrate", T::WahRate }, { "mix", T::Mix },
         { "output", T::Output }, { "liquid", T::Liquid }, { "gap", T::Gap }, { "exchange", T::Exchange },
         { "lattice", T::Lattice }, { "coherence", T::Coherence }, { "temperature", T::Temperature },
-        { "visonhop", T::VisonHop } };
+        { "visonhop", T::VisonHop }, { "spurs", T::Spurs }, { "modehop", T::ModeHop }, { "field", T::Field },
+        { "timecrystal", T::TimeCrystal }, { "melt", T::Melt } };
     for (auto [id, t] : knobTargets)
         if (auto it = knobs.find(id); it != knobs.end()) out.push_back({ areaOf(it->second->slider, &it->second->label), (int) t });
     static const std::pair<const char*, T> choiceTargets[] = { { "sideband", T::Sideband }, { "colorband", T::ColorBand }, { "ratio", T::Ratio } };
@@ -965,6 +988,14 @@ void CrystalShiftEditor::paint(juce::Graphics& g)
     g.setFont(12.f);
     g.drawText("SSB crystal-filter frequency shifter", x0 + 164, 10, 400, 24, juce::Justification::left);
 
+    // quantum row title
+    g.setColour(quantumViolet);
+    g.setFont(juce::FontOptions(12.f, juce::Font::bold));
+    g.drawText("QUANTUM", quantumTitle.withTrimmedTop(18).removeFromTop(18), juce::Justification::left);
+    g.setColour(textDim);
+    g.setFont(10.f);
+    g.drawText("crystal & quantum effects", quantumTitle.withTrimmedTop(34).removeFromTop(14), juce::Justification::left);
+
     // spin-liquid row title
     g.setColour(spinGreen);
     g.setFont(juce::FontOptions(12.f, juce::Font::bold));
@@ -1020,6 +1051,9 @@ void CrystalShiftEditor::resized()
     auto spinRow = r.removeFromBottom(98);
     spinTitle = spinRow.removeFromLeft(150);
     r.removeFromBottom(12);
+    auto quantumRow = r.removeFromBottom(90);
+    quantumTitle = quantumRow.removeFromLeft(150);
+    r.removeFromBottom(12);
 
     dividers.clear();
     lfoBox = lfo1.getBounds().getUnion(lfo2.getBounds()).expanded(6);
@@ -1058,6 +1092,21 @@ void CrystalShiftEditor::resized()
         const int sw = spinRow.getWidth() / 7;
         for (auto* id : { "liquid", "gap", "exchange", "lattice", "coherence", "temperature", "visonhop" })
             placeKnobIn(id, spinRow.removeFromLeft(sw), 200);
+    }
+
+    // Quantum row: crystal (Spurs, Mode Hop) | Zeeman (Field) | time crystal (Time Xtal, Melt)
+    {
+        hLine(quantumTitle.getY() - 6, quantumTitle.getX(), quantumRow.getRight());
+        const int qw = (quantumRow.getWidth() - 24) / 5;
+        placeKnobIn("spurs", quantumRow.removeFromLeft(qw), 200);
+        placeKnobIn("modehop", quantumRow.removeFromLeft(qw), 200);
+        vLine(quantumRow.getX() + 6, quantumRow.getY() + 4, quantumRow.getBottom() - 4);
+        quantumRow.removeFromLeft(12);
+        placeKnobIn("field", quantumRow.removeFromLeft(qw), 200);
+        vLine(quantumRow.getX() + 6, quantumRow.getY() + 4, quantumRow.getBottom() - 4);
+        quantumRow.removeFromLeft(12);
+        placeKnobIn("timecrystal", quantumRow.removeFromLeft(qw), 200);
+        placeKnobIn("melt", quantumRow.removeFromLeft(qw), 200);
     }
 
     // Row 1: the shifter and the crystal filter

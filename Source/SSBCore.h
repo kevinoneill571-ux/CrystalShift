@@ -8,6 +8,10 @@
 //      + C0 parallel-resonance notch) -> w
 //   -> complex mixer  Re( w * e^{j phi} )   (USB)   or   Re( conj(w) * e^{j phi} ) (LSB)
 //      with optional diode-ring saturation -> y
+//      QUANTUM: Spurs (spurious crystal modes beside the ladder), Time Crystal
+//      (period-doubled phase, i.e. a sub-octave, before the mixer), Zeeman
+//      (the carrier split into an anomalous Zeeman multiplet), Mode Hop (loud
+//      input jumps the shift to the crystal's 3rd overtone)
 //   -> SPIN LIQUID: kagome-lattice network, energy = dry input   (SpinLiquid.h)
 //   -> Color (band saturation) -> Compressor -> Auto-wah        (ToneStages.h)
 //      LFO 1 -> Color Band position, LFO 2 -> Wah amount        (Modulation.h)
@@ -110,6 +114,25 @@ struct FilterDesign
     std::array<double, kMaxPoles> g {}; // per-section gain normalisation
     cd q { 1.0, 0.0 };                  // rotated bilinear zero term
 
+    // Spurious modes: narrow one-sided resonances above the passband (unwanted
+    // anharmonic modes of a real crystal). Unity gain at their peak, scaled by
+    // spurLevel and the Spurs control. Only used when Spurs > 0.
+    static constexpr int kSpurs = 3;
+    std::array<cd, kSpurs> spurP {};
+    std::array<double, kSpurs> spurG {}, spurLevel {}, spurHz {};
+    std::array<bool, kSpurs> spurOn {};
+
+    // Ladder plus spurs at `amount` (0..1), for the display.
+    cd responseWithSpurs(double fHz, double fs, double amount) const
+    {
+        cd h = response(fHz, fs);
+        if (amount <= 0.0) return h;
+        const cd zi = std::polar(1.0, -kTwoPi * fHz / fs);
+        for (int k = 0; k < kSpurs; ++k)
+            if (spurOn[(size_t) k]) h += amount * spurLevel[(size_t) k] * spurG[(size_t) k] / (1.0 - spurP[(size_t) k] * zi);
+        return h;
+    }
+
     // Complex frequency response at f Hz (f may be negative).
     cd response(double fHz, double fs) const
     {
@@ -207,6 +230,21 @@ inline FilterDesign designCrystalFilter(const FilterSpec& spec, double fs)
         const double corr = std::pow(1.0 / peak, 1.0 / N);
         for (int k = 0; k < N; ++k) d.g[k] *= corr;
     }
+
+    // Spurious modes: real AT-cut crystals have weaker anharmonic modes a little above
+    // the main resonance. Three narrow (6 Hz) resonances at inharmonic offsets.
+    static constexpr double kSpurOffset[FilterDesign::kSpurs] = { 0.21, 0.47, 0.83 };
+    static constexpr double kSpurLevel[FilterDesign::kSpurs] = { 0.5, 0.35, 0.25 };
+    const double rs = std::exp(-kPi * 6.0 / fs);
+    for (int k = 0; k < FilterDesign::kSpurs; ++k)
+    {
+        const double f = d.hiHz + 40.0 + bw * kSpurOffset[k];
+        d.spurHz[(size_t) k] = f;
+        d.spurOn[(size_t) k] = f < 0.45 * fs;
+        d.spurP[(size_t) k] = std::polar(rs, kTwoPi * f / fs);
+        d.spurG[(size_t) k] = 1.0 - rs;
+        d.spurLevel[(size_t) k] = kSpurLevel[k];
+    }
     return d;
 }
 
@@ -247,6 +285,12 @@ struct Params
     int visons = 0;            // vison pattern (KagomeLattice::visonTargets)
     int sector = 0;            // topological sector (flux through the torus's holes)
     int defects = 0;           // Zn-hole pattern (KagomeLattice::defectSites)
+    // Quantum row; every one is off at 0 (bit-identical to not having it)
+    double spurs = 0.0;        // 0..1 spurious crystal modes
+    double modeHop = 0.0;      // 0..1 sensitivity: loud input jumps the shift to x3
+    double fieldHz = 0.0;      // 0..400 Zeeman splitting (sigma-line spacing)
+    double timeCrystal = 0.0;  // 0..1 period-doubled (sub-octave) blend
+    double melt = 0.0;         // 0..1 how often the time crystal slips phase
 };
 
 //==============================================================================
@@ -323,6 +367,11 @@ public:
         lowCut.prepare(fs, (int) chans.size());
         hiCut.prepare(fs, (int) chans.size());
         spin.prepare(fs);
+        hopAtk = 1.0 - std::exp(-1.0 / (0.001 * fs));
+        hopRel = 1.0 - std::exp(-1.0 / (0.060 * fs));
+        hopUp = 1.0 - std::exp(-1.0 / (0.003 * fs));
+        hopDown = 1.0 - std::exp(-1.0 / (0.040 * fs));
+        slipStep = 1.0 / (0.003 * fs);
         lfos[0].prepare(fs, 0x1234567u);
         lfos[1].prepare(fs, 0x7654321u);
         snapToTargets();
@@ -340,8 +389,13 @@ public:
             c.uPrev.fill({});
             c.phaseU = c.phaseL = 0.0;
             c.fbPrev = 0.0;
+            c.spurY.fill({});
+            c.tcTheta = 0.0; c.tcPrev = {}; c.tcGain = 1.0; c.tcDir = 0;
         }
         counter = 0;
+        hopEnv = hopH = 0.0; hopped = false;
+        zeePsi = 0.0;
+        rng = 0x2545F491u;
         nukeStage.reset();
         color.reset();
         comp.reset();
@@ -426,6 +480,11 @@ public:
             const bool hiCutOn     = modded(ModTarget::HiCut, kRangeUnit, target.hiCutOn ? 1.0 : 0.0) >= 0.5;
             const double hiCutHz   = modded(ModTarget::HiCutFreq, kRangeHiCut, target.hiCutHz);
             const double liquidAmt = modded(ModTarget::Liquid, kRangeUnit, cur.liquid);
+            const double spursAmt  = modded(ModTarget::Spurs, kRangeUnit, cur.spurs);
+            const double hopAmt    = modded(ModTarget::ModeHop, kRangeUnit, target.modeHop);
+            const double fieldHz   = modded(ModTarget::Field, kRangeField, cur.fieldHz);
+            const double tcAmt     = modded(ModTarget::TimeCrystal, kRangeUnit, cur.timeCrystal);
+            const double meltAmt   = modded(ModTarget::Melt, kRangeUnit, target.melt);
             colorBandWeights(bandPos, cur.colorW.data());
             // Ratio glides between the 2/4/8/20 steps when modulated (no gain jumps)
             const int ri = std::min((int) ratioPos, 2);
@@ -443,17 +502,55 @@ public:
             const double outGain = std::pow(10.0, outputDb / 20.0);
             const double fCarrierL = des.loHz + des.hiHz;       // LSB: invert band onto itself
 
+            // Mode hop: a crystal driven hard jumps to its 3rd overtone, so the shift
+            // triples while the input is loud (with hysteresis), then falls back.
+            {
+                double pk = 0.0;
+                for (int c = 0; c < numChannels; ++c) pk = std::max(pk, (double) std::abs(io[c][i]));
+                hopEnv += (pk > hopEnv ? hopAtk : hopRel) * (pk - hopEnv);
+                if (hopAmt > 1e-6)
+                {
+                    const double thr = -6.0 - 36.0 * hopAmt, lvl = 20.0 * std::log10(hopEnv + 1e-9);
+                    if (lvl > thr) hopped = true;
+                    else if (lvl < thr - 6.0) hopped = false;
+                }
+                else hopped = false;
+                const double ht = hopped ? 1.0 : 0.0;
+                hopH += (ht > hopH ? hopUp : hopDown) * (ht - hopH);
+                if (! hopped && hopH < 1e-7) hopH = 0.0;
+            }
+            const double hopMul = 1.0 + 2.0 * hopH;
+
+            // Zeeman: the carrier splits into the anomalous Zeeman pattern of the sodium D2
+            // line: pi lines at +-1/3 (weight 2 each) and sigma lines at +-1, +-5/3 (weights 1, 3)
+            // in units of the Field. Sigma+ and sigma- are circularly polarised opposite ways,
+            // so L hears the pi lines + sigma+, R the pi lines + sigma-.
+            const double zeeAmt = std::min(1.0, fieldHz / 2.0);
+            std::array<cd, 3> zee { cd(1.0), cd(1.0), cd(1.0) }; // L, R, mono
+            const bool zeeOn = zeeAmt > 1e-9;
+            if (zeeOn)
+            {
+                zeePsi = wrap(zeePsi + kTwoPi * fieldHz / 3.0 / fs);
+                const double pi = 4.0 * std::cos(zeePsi);
+                const cd sp = std::polar(1.0, 3.0 * zeePsi) + 3.0 * std::polar(1.0, 5.0 * zeePsi);
+                zee[0] = 1.0 + zeeAmt * ((pi + sp) / 8.0 - 1.0);
+                zee[1] = 1.0 + zeeAmt * ((pi + std::conj(sp)) / 8.0 - 1.0);
+                zee[2] = 1.0 + zeeAmt * ((pi + 2.0 * sp.real()) / 12.0 - 1.0);
+            }
+            else zeePsi = 0.0;
+
             for (int c = 0; c < numChannels; ++c)
             {
                 Channel& ch = chans[(size_t) c];
                 const double dry = io[c][i];
                 const double spread = numChannels > 1 ? (c == 0 ? -spreadHz : spreadHz) : 0.0;
-                const double fU = detuneHz + spread;
-                const double fL = fCarrierL + detuneHz + spread;
+                const double fU = hopMul * (detuneHz + spread);
+                const double fL = fCarrierL + hopMul * (detuneHz + spread);
 
                 // 1. feedback + Hilbert
                 const double in = dry + feedback * ch.fbPrev;
-                cd w = ch.hil.process(in);
+                const cd z = ch.hil.process(in);
+                cd w = z;
 
                 // 2. crystal ladder
                 for (int k = 0; k < des.n; ++k)
@@ -474,6 +571,39 @@ public:
                     }
                 }
 
+                // 2b. spurious modes, fed from the ladder's input
+                if (spursAmt > 1e-6)
+                {
+                    cd sp {};
+                    for (int k = 0; k < FilterDesign::kSpurs; ++k)
+                        if (des.spurOn[(size_t) k])
+                        {
+                            ch.spurY[(size_t) k] = des.spurG[(size_t) k] * z + des.spurP[(size_t) k] * ch.spurY[(size_t) k];
+                            sp += des.spurLevel[(size_t) k] * ch.spurY[(size_t) k];
+                        }
+                    w += spursAmt * sp;
+                }
+                else ch.spurY.fill({});
+
+                // 2c. time crystal: halve the analytic phase (period doubling). Theta/2 and
+                //     Theta/2 + pi are the two degenerate states; Melt makes it slip between them.
+                if (std::abs(w) > 1e-12)
+                {
+                    if (std::abs(ch.tcPrev) > 1e-12) ch.tcTheta += std::arg(w * std::conj(ch.tcPrev));
+                    else ch.tcTheta = std::arg(w);
+                    if (ch.tcTheta >= 2.0 * kTwoPi) ch.tcTheta -= 2.0 * kTwoPi;
+                    else if (ch.tcTheta < -2.0 * kTwoPi) ch.tcTheta += 2.0 * kTwoPi;
+                }
+                ch.tcPrev = w;
+                if (tcAmt > 1e-6)
+                {
+                    if (ch.tcDir == 0 && meltAmt > 1e-6 && nextRand() < meltAmt * meltAmt * 12.0 / fs) ch.tcDir = -1;
+                    if (ch.tcDir < 0 && (ch.tcGain -= slipStep) <= 0.0) { ch.tcGain = 0.0; ch.tcTheta += kTwoPi; ch.tcDir = 1; }
+                    else if (ch.tcDir > 0 && (ch.tcGain += slipStep) >= 1.0) { ch.tcGain = 1.0; ch.tcDir = 0; }
+                    const cd sub = std::polar(std::abs(w) * ch.tcGain, 0.5 * ch.tcTheta);
+                    w += tcAmt * (sub - w);
+                }
+
                 // 4. mixer drive (diode-ring style saturation of each port)
                 double I = w.real(), Q = w.imag();
                 if (driven)
@@ -481,12 +611,19 @@ public:
                     I = (std::tanh(g * I + bias) - tb) / slope * makeup;
                     Q = (std::tanh(g * Q + bias) - tb) / slope * makeup;
                 }
+                double IL = I, QL = Q;
+                if (zeeOn)
+                {   // USB: Re(w Z e^{j phi});  LSB: Re(conj(w) Z e^{j phi}) = Re(conj(w conj(Z)) e^{j phi})
+                    const cd Z = zee[numChannels == 1 ? (size_t) 2 : (size_t) std::min(c, 1)];
+                    const cd wu = cd(I, Q) * Z, wl = cd(I, Q) * std::conj(Z);
+                    I = wu.real(); Q = wu.imag(); IL = wl.real(); QL = wl.imag();
+                }
 
                 // 3. complex oscillator: Re(w e^{j phi}) or Re(conj(w) e^{j phi})
                 ch.phaseU = wrap(ch.phaseU + kTwoPi * fU / fs);
                 ch.phaseL = wrap(ch.phaseL + kTwoPi * fL / fs);
                 const double yU = lo(std::cos(ch.phaseU), loK, loNorm) * I - lo(std::sin(ch.phaseU), loK, loNorm) * Q;
-                const double yL = lo(std::cos(ch.phaseL), loK, loNorm) * I + lo(std::sin(ch.phaseL), loK, loNorm) * Q;
+                const double yL = lo(std::cos(ch.phaseL), loK, loNorm) * IL + lo(std::sin(ch.phaseL), loK, loNorm) * QL;
                 double wet = yU + sideband * (yL - yU); // sideband is smoothed 0..1
 
                 // 5. feedback tap (without makeup so loop gain stays <= |fb|),
@@ -592,11 +729,13 @@ private:
         HilbertPair hil;
         std::array<cd, kMaxPoles> xPrev {}, s1 {}, uPrev {}, v1 {};
         double phaseU = 0, phaseL = 0, fbPrev = 0;
+        std::array<cd, FilterDesign::kSpurs> spurY {};
+        double tcTheta = 0, tcGain = 1; cd tcPrev {}; int tcDir = 0; // time crystal
     };
     struct Smoothed
     {
         double detuneHz, spreadHz, logBw, ifShiftHz, rippleDb, sideband, driveDb, feedback, mix, outputDb, nuke;
-        double colorAmount, compAmount, wahDepth, colorBandPos, liquid;
+        double colorAmount, compAmount, wahDepth, colorBandPos, liquid, spurs, fieldHz, timeCrystal;
         std::array<double, 3> colorW;
         int poles;
     };
@@ -609,6 +748,7 @@ private:
         ch.hil.reset();
         ch.xPrev.fill({}); ch.s1.fill({}); ch.uPrev.fill({}); ch.v1.fill({});
         ch.fbPrev = 0;
+        ch.spurY.fill({}); ch.tcTheta = 0; ch.tcPrev = {}; ch.tcGain = 1; ch.tcDir = 0;
     }
 
     void snapToTargets()
@@ -629,6 +769,9 @@ private:
         cur.wahDepth = target.wahDepth;
         cur.colorBandPos = target.colorBand;
         cur.liquid = target.liquid;
+        cur.spurs = target.spurs;
+        cur.fieldHz = target.fieldHz;
+        cur.timeCrystal = target.timeCrystal;
         colorBandWeights(cur.colorBandPos, cur.colorW.data());
         cur.poles = target.poles;
         designNow();
@@ -650,6 +793,12 @@ private:
         sm(cur.wahDepth, target.wahDepth);
         sm(cur.colorBandPos, (double) target.colorBand);
         sm(cur.liquid, target.liquid);
+        sm(cur.spurs, target.spurs);
+        sm(cur.fieldHz, target.fieldHz);
+        sm(cur.timeCrystal, target.timeCrystal);
+        // land exactly on 0 so "off" is bit-identical
+        for (auto [v, t] : { std::pair { &cur.spurs, target.spurs }, { &cur.fieldHz, target.fieldHz }, { &cur.timeCrystal, target.timeCrystal } })
+            if (t == 0.0 && *v < 1e-7) *v = 0.0;
     }
 
     // Every kCoefInterval samples: glide the filter geometry towards its target,
@@ -728,6 +877,13 @@ private:
     static constexpr ModRange kRangeCoherence { ModRange::Log, 0.1, 10.0 };
     static constexpr ModRange kRangeTemperature { ModRange::Lin, 0.0, 40.0 };
     static constexpr ModRange kRangeVisonHop { ModRange::Skew, 0.0, 8.0, 0.4 };
+    static constexpr ModRange kRangeField { ModRange::Skew, 0.0, 400.0, 0.4 };
+
+    double nextRand() // 0..1, xorshift32 (deterministic per reset)
+    {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        return (rng >> 8) * (1.0 / 16777216.0);
+    }
 
     double fs = 48000.0;
     double smoothCoef = 0.001, geomCoef = 0.01;
@@ -751,6 +907,11 @@ private:
     std::array<std::atomic<bool>, 2> retrigFlag {};
     std::array<std::atomic<float>, 2> uiPhase {}, uiValue {};
     double hostBpm = 120.0, hostPpq = -1.0;
+    // Quantum row state
+    double hopEnv = 0, hopH = 0, hopAtk = 0.1, hopRel = 0.01, hopUp = 0.1, hopDown = 0.01;
+    bool hopped = false;
+    double zeePsi = 0, slipStep = 0.01;
+    std::uint32_t rng = 0x2545F491u;
 };
 
 } // namespace ssb

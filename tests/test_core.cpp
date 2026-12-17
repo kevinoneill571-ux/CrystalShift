@@ -312,6 +312,7 @@ int main()
             p.hiCutOn = true; p.hiCutHz = 2500;
             p.spreadHz = 10; p.feedback = 0.3; p.driveDb = 6;
             p.liquid = 0.5; p.gapDb = -30; p.exchangeHz = 8;
+            p.spurs = 0.3; p.modeHop = 0.5; p.fieldHz = 30; p.timeCrystal = 0.4; p.melt = 0.4;
             auto& l = p.lfo[(size_t) lfoIdx];
             l.wave = (int) LfoWave::Square; l.rateHz = 3.0; l.depth = depth; l.target = tgt;
             // the other LFO drives Detune, so its Rate/Depth are audible targets too
@@ -662,6 +663,76 @@ int main()
         check(warm >= 2, "at 8 K heat breaks singlets even under the gap");
         check(lone == 1 && b2 > 0, "an odd number of Zn holes leaves one spinon that roams and braids in silence");
         check(ok0 && ok1 && ok2, "pairing stays valid and output bounded with heat, hopping visons and holes");
+    }
+
+    std::printf("Quantum row: spurs, mode hop, Zeeman, time crystal\n");
+    {
+        const int n = 48000; const size_t st = 24000;
+        // Melt and Mode Hop's partners at 0: nothing moves
+        Params p0; Params pm = p0; pm.melt = 1.0;
+        auto a = runTone(p0, 1000, fs, n), b = runTone(pm, 1000, fs, n);
+        double md = 0; for (size_t i = 0; i < a.size(); ++i) md = std::max(md, (double) std::abs(a[i] - b[i]));
+        check(md == 0.0, "every quantum control at 0 (Melt alone does nothing) is bit-identical");
+
+        // Time crystal: period doubling halves the pitch
+        Params pt; pt.timeCrystal = 1.0;
+        auto t = runTone(pt, 1000, fs, n);
+        const double t500 = toneAmp(t, 500, fs, st), t1k = toneAmp(t, 1000, fs, st);
+        std::printf("    time crystal 1 kHz in: 500 Hz %.1f dB, 1 kHz %.1f dB\n", db(t500 / .25), db(t1k / .25));
+        check(db(t500 / .25) > -2.0 && db(t1k / t500) < -30.0, "Time Crystal 100%: a 1 kHz tone comes out at 500 Hz");
+        Params ptm = pt; ptm.melt = 1.0;
+        auto tm = runTone(ptm, 1000, fs, n);
+        bool fin = true; double eT = 0, eM = 0, jT = 0, jM = 0, diff = 0;
+        for (size_t i = st; i < tm.size(); ++i)
+        {
+            fin = fin && std::isfinite(tm[i]) && std::abs(tm[i]) < 1.0f;
+            eT += (double) t[i] * t[i]; eM += (double) tm[i] * tm[i]; diff += std::abs(tm[i] - t[i]);
+            jT = std::max(jT, (double) std::abs(t[i] - t[i - 1])); jM = std::max(jM, (double) std::abs(tm[i] - tm[i - 1]));
+        }
+        std::printf("    melt: level %.1f dB vs unmelted, biggest sample step x%.2f\n", 10 * std::log10(eM / eT), jM / jT);
+        check(fin && diff > 1.0 && 10 * std::log10(eM / eT) > -2.0 && jM < 1.2 * jT, "Melt slips the phase (audibly) without losing level or clicking");
+
+        // Zeeman: mono gives the symmetric anomalous pattern, the carrier line vanishes
+        Params pz; pz.fieldHz = 300;
+        auto z = runTone(pz, 1000, fs, n);
+        const double z0 = toneAmp(z, 1000, fs, st), z1 = toneAmp(z, 1100, fs, st), z5lo = toneAmp(z, 500, fs, st), z5hi = toneAmp(z, 1500, fs, st);
+        std::printf("    Zeeman 300 Hz mono: 1000 %.1f | 1100 %.1f | 500 %.1f | 1500 %.1f dB\n", db(z0 / .25), db(z1 / .25), db(z5lo / .25), db(z5hi / .25));
+        check(db(z0 / .25) < -30.0 && std::abs(db(z1 / .25) - db(4.0 / 24)) < 1.0 && std::abs(db(z5hi / .25) - db(6.0 / 24)) < 1.0,
+              "Zeeman: lines at +-1/3 and +-5/3 of the field with D2 weights, no carrier");
+        {   // stereo: L hears sigma+, R hears sigma-
+            Engine e; e.setParams(pz); e.prepare(fs, 2);
+            std::vector<float> L((size_t) n), R((size_t) n);
+            for (int i = 0; i < n; ++i) L[(size_t) i] = R[(size_t) i] = (float) (0.25 * std::sin(kTwoPi * 1000 * i / fs));
+            float* io[2] = { L.data(), R.data() }; e.process(io, 2, n);
+            const double lUp = toneAmp(L, 1500, fs, st), lDn = toneAmp(L, 500, fs, st);
+            const double rUp = toneAmp(R, 1500, fs, st), rDn = toneAmp(R, 500, fs, st);
+            check(db(lDn / lUp) < -30.0 && db(rUp / rDn) < -30.0, "Zeeman stereo: sigma+ lines on the left, sigma- on the right");
+        }
+
+        // Mode hop: loud input triples the shift, quiet input doesn't
+        Params ph; ph.detuneHz = 100; ph.modeHop = 1.0;
+        auto loud = runTone(ph, 1000, fs, n, 0.5), quiet = runTone(ph, 1000, fs, n, 0.002);
+        const double l13 = toneAmp(loud, 1300, fs, st), l11 = toneAmp(loud, 1100, fs, st);
+        const double q13 = toneAmp(quiet, 1300, fs, st), q11 = toneAmp(quiet, 1100, fs, st);
+        check(db(l11 / l13) < -30.0 && db(q13 / q11) < -30.0, "Mode Hop: loud input shifts by 3x Detune, quiet by 1x");
+
+        // Spurs: a tone on the first spurious mode gets through only with Spurs up
+        Params ps; ps.spurs = 1.0;
+        const FilterDesign d = designCrystalFilter(FilterSpec {}, fs);
+        const double fsp = d.spurHz[0];
+        const double off = toneAmp(runTone(Params {}, fsp, fs, n), fsp, fs, st), on = toneAmp(runTone(ps, fsp, fs, n), fsp, fs, st);
+        std::printf("    spur at %.0f Hz: off %.1f dB, on %.1f dB\n", fsp, db(off / .25), db(on / .25));
+        check(db(on / .25) > -9.0 && db(on / off) > 20.0, "Spurs open narrow ghost passbands above the crystal band");
+
+        // everything up, max feedback: still bounded
+        Params px; px.spurs = 1; px.modeHop = 1; px.fieldHz = 400; px.timeCrystal = 1; px.melt = 1; px.feedback = 0.95; px.detuneHz = 300; px.driveDb = 20;
+        Engine e; e.setParams(px); e.prepare(fs, 2);
+        std::mt19937 rng(4); std::normal_distribution<float> nd(0.f, 0.5f);
+        std::vector<float> L((size_t) n), R((size_t) n);
+        for (int i = 0; i < n; ++i) { L[(size_t) i] = nd(rng); R[(size_t) i] = nd(rng); }
+        float* io[2] = { L.data(), R.data() }; e.process(io, 2, n);
+        bool ok = true; for (int i = 0; i < n; ++i) ok = ok && std::isfinite(L[(size_t) i]) && std::abs(L[(size_t) i]) < 20.f && std::abs(R[(size_t) i]) < 20.f;
+        check(ok, "all quantum controls at max with 95% feedback: finite and bounded");
     }
 
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nall checks passed\n", failures);

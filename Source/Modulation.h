@@ -52,6 +52,7 @@ enum class ModTarget
     HiCut, HiCutFreq,   // added later: kept at the end so saved sessions keep their targets
     Liquid, Gap, Exchange, Lattice, Coherence, // spin liquid (later still)
     Temperature, VisonHop,                     // spin liquid, second round
+    Spurs, ModeHop, Field, TimeCrystal, Melt,  // quantum row
     Count
 };
 constexpr int kNumModTargets = (int) ModTarget::Count;
@@ -67,7 +68,8 @@ inline const char* modTargetName(int t, int lfoIndex)
         "", "",
         "Hi Cut", "Hi Cut Freq",
         "Liquid", "Gap", "Exchange J", "Lattice", "Coherence",
-        "Temperature", "Vison Hop"
+        "Temperature", "Vison Hop",
+        "Spurs", "Mode Hop", "Field", "Time Crystal", "Melt"
     };
     if (t == (int) ModTarget::OtherLfoRate) return lfoIndex == 0 ? "LFO 2 Rate" : "LFO 1 Rate";
     if (t == (int) ModTarget::OtherLfoDepth) return lfoIndex == 0 ? "LFO 2 Depth" : "LFO 1 Depth";
